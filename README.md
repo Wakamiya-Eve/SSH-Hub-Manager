@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 repository bootstrap and SH-01 configuration/runtime foundation are complete. The SSH gateway, persistent shell path, and SFTP subsystem relay are not implemented yet.
+> Status: SH-00 bootstrap and SH-01 implementation are complete. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The SSH gateway, persistent shell path, and SFTP subsystem relay are not implemented yet.
 
 ## SH-01 capabilities
 
@@ -49,7 +49,7 @@ See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) and [docs/ARCHITECTURE.
 ## Security and scope
 
 - The public example config contains aliases only; it does not publish real private-network addresses, usernames, key paths, or credentials.
-- Hub-local keys are the only implemented outbound credential mode. `forwarded_agent` is recognized as a reserved configuration type and reports as unsupported until SH-08.
+- Hub-local keys are the only implemented outbound credential mode. Each enabled `hub_local` target requires an explicit `identity_file`; the provider disables ambient SSH-agent use so it cannot accidentally consume a forwarded Windows agent. `forwarded_agent` is recognized as a reserved configuration type and reports as unsupported until SH-08.
 - Host-key checking is enabled by default. Unknown or changed target keys must be verified and added by the operator.
 - No listener, database, dashboard, or SSH channel gateway is implemented in SH-01.
 - SFTP subsystem forwarding remains a mandatory core milestone, not replaced by browsing the Hub filesystem.

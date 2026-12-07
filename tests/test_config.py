@@ -27,7 +27,7 @@ def test_relative_paths_resolve_from_config_directory(configured):
 def test_invalid_port_is_rejected(tmp_path):
     path = tmp_path / "bad.toml"
     path.write_text(
-        '''[targets.bad]\nhost = "192.0.2.1"\nuser = "tester"\nport = 70000\n''',
+        '''[targets.bad]\nhost = "192.0.2.1"\nuser = "tester"\nidentity_file = "key"\nport = 70000\n''',
         encoding="utf-8",
     )
     with pytest.raises(ConfigError, match="port"):
@@ -66,4 +66,14 @@ def test_invalid_environment_variable_name_is_rejected(tmp_path):
         encoding="utf-8",
     )
     with pytest.raises(ConfigError, match="environment"):
+        load_config(path)
+
+
+def test_enabled_hub_local_target_requires_explicit_identity_file(tmp_path):
+    path = tmp_path / "missing-key.toml"
+    path.write_text(
+        """[targets.bad]\nenabled = true\nhost = \"192.0.2.10\"\nuser = \"tester\"\n""",
+        encoding="utf-8",
+    )
+    with pytest.raises(ConfigError, match="identity_file is required"):
         load_config(path)

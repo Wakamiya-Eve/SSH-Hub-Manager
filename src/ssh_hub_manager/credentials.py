@@ -26,8 +26,14 @@ class HubLocalKeyProvider:
 
     def ssh_options(self, target: Target) -> Sequence[str]:
         if target.identity_file is None:
-            return ()
-        return ("-i", str(target.identity_file), "-o", "IdentitiesOnly=yes")
+            raise CredentialProviderError(
+                f"hub_local requires an explicit identity_file for target '{target.name}'"
+            )
+        return (
+            "-i", str(target.identity_file),
+            "-o", "IdentitiesOnly=yes",
+            "-o", "IdentityAgent=none",
+        )
 
 
 def create_credential_provider(kind: str) -> CredentialProvider:

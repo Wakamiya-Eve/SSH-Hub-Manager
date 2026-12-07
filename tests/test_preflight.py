@@ -27,6 +27,7 @@ def test_preflight_builds_noninteractive_strict_ssh_command(configured):
     assert "StrictHostKeyChecking=yes" in command
     assert "PreferredAuthentications=publickey" in command
     assert "-i" in command
+    assert "IdentityAgent=none" in command
     assert command[-2:] == ["tester@192.0.2.10", "true"]
     assert captured["kwargs"]["timeout"] == 9
 

@@ -187,6 +187,8 @@ def load_config(path: str | Path) -> HubConfig:
             raise ConfigError(f"{where}.credential_provider references unknown provider '{provider_name}'")
         identity_value = target_raw.get("identity_file")
         identity_file = None if identity_value is None else _path(identity_value, f"{where}.identity_file", base_dir)
+        if enabled and providers[provider_name].kind == "hub_local" and identity_file is None:
+            raise ConfigError(f"{where}.identity_file is required for an enabled hub_local target")
         known_value = target_raw.get("known_hosts_file")
         target_known_hosts = None if known_value is None else _path(known_value, f"{where}.known_hosts_file", base_dir)
         targets[name] = Target(
