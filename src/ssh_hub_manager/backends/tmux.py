@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Sequence
@@ -39,7 +40,31 @@ class TmuxBackend:
         self.socket = self.directory / "server.sock"
         if len(os.fsencode(self.socket)) > 103:
             raise BackendError("tmux socket path too long; configure a shorter state_dir")
-        self.prefix = [executable, "-S", str(self.socket), "-f", "/dev/null"]
+        self.config_file = self.directory / "managed.conf"
+        # A client must never get a Hub shell via tmux's default prefix,
+        # command prompt or new-window binding. Control remains local CLI only.
+        config_text = (
+            "set -g default-shell /bin/sh\n"
+            "set -g prefix None\n"
+            "set -g prefix2 None\n"
+            "unbind-key -a -T prefix\n"
+            "unbind-key -a -T root\n"
+            "set -g mouse off\n"
+            "set -g status off\n"
+            "set -g history-limit 10000\n"
+            "set -g @ssh-hub-policy v1\n"
+        )
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", dir=self.directory, delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(config_text)
+            os.replace(temporary, self.config_file)
+        except OSError as exc:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            raise BackendError(f"cannot prepare tmux configuration: {exc}") from exc
+        self.prefix = [executable, "-S", str(self.socket), "-f", str(self.config_file)]
 
     def _env(self):
         env = os.environ.copy()
@@ -115,6 +140,9 @@ class TmuxBackend:
 
     def attach(self, name: str) -> int:
         validate_session_name(name)
+        policy = self._control(["show-options", "-gqv", "@ssh-hub-policy"])
+        if (policy or "").strip() != "v1":
+            raise BackendError("old or unmanaged tmux server; close its sessions before gateway use")
         try:
             # Inherit the sshd-provided PTY. No timeout: interactive operation.
             return self._run([*self.prefix, "attach-session", "-t", "=" + name],

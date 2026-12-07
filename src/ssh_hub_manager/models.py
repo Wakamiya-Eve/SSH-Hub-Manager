@@ -65,6 +65,7 @@ class Session:
     backend: str
     init_profile: str | None = None
     logging: bool = True
+    listen_port: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

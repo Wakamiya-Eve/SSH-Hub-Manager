@@ -12,6 +12,8 @@ This is not transparent TCP forwarding. It is an SSH application-layer gateway t
 
 ### Interactive shell
 
+SH-04 uses one dedicated native OpenSSH sshd listener per configured session port. The listener enforces public-key authentication and invokes the fixed gateway-shell command as a non-root runtime account. The dispatcher accepts only an interactive PTY shell and never executes the original client command. tmux is isolated in a private socket and client keybindings which expose local commands are disabled. No SFTP subsystem is enabled until SH-05.
+
 1. Client authenticates to the Hub endpoint.
 2. Gateway accepts PTY and shell requests.
 3. Gateway selects the configured session backend and target profile.

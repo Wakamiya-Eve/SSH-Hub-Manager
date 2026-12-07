@@ -9,6 +9,8 @@ SH-01 unit tests cover:
 
 SH-02 adds parametrized unit tests in `test_transport.py` for shared SSH options in three modes, named providers, known_hosts overrides, file permissions and ownership, strict host verification, IPv6, non-default ports, invalid hosts, reserved authentication and batch failure handling. These tests use temporary files and mocked processes; they do not establish real SSH sessions.
 
+SH-03/04 add mocked tmux lifecycle tests, fixed sshd listener rendering and validation, shell dispatch tests, and local Bash subprocess initialization tests. Actual sshd/tmux/remote integration and all pytest execution are deferred to SH-09.
+
 Run from the repository root:
 
 ```bash

@@ -12,6 +12,9 @@ from .config import ConfigError, load_config
 from .environment import check_environment
 from .models import SessionBackendConfig
 from .preflight import preflight_targets
+from .backends import BackendError, create_backend
+from .gateway.shell import GatewayError, dispatch_shell, open_session
+from .gateway.listener import render_listener_config
 
 
 def _default_config() -> Path:
@@ -32,6 +35,18 @@ def _parser() -> argparse.ArgumentParser:
     preflight = subparsers.add_parser("preflight", help="test non-interactive SSH access to targets")
     preflight.add_argument("--target", help="test only one configured target alias")
     preflight.add_argument("--timeout", type=int, help="override per-target SSH connect timeout (1-120s)")
+    for command, help_text in (
+        ("session-open", "create or attach a configured session locally"),
+        ("session-detach", "detach all clients from a managed session"),
+        ("session-close", "terminate a managed session"),
+        ("gateway-shell", "internal sshd forced-command entrypoint"),
+    ):
+        subparsers.add_parser(command, help=help_text).add_argument("session")
+    subparsers.add_parser("session-list", help="list managed tmux sessions")
+    listener = subparsers.add_parser("gateway-config", help="render dedicated sshd listener config")
+    listener.add_argument("session")
+    listener.add_argument("--user", required=True, help="non-root Hub runtime account")
+    listener.add_argument("--host-key", type=Path, required=True, help="absolute sshd host private key path")
     return parser
 
 
@@ -79,6 +94,31 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"{target.name:20} {status:8} {endpoint}")
         return 0
+
+    if args.command in {"session-open", "session-detach", "session-close", "session-list", "gateway-shell", "gateway-config"}:
+        try:
+            if args.command == "gateway-config":
+                print(render_listener_config(config, args.session, user=args.user,
+                                             host_key=args.host_key), end="")
+                return 0
+            if args.command == "gateway-shell":
+                return dispatch_shell(config, args.session)
+            if args.command == "session-open":
+                if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                    raise GatewayError("session-open requires a terminal")
+                return open_session(config, args.session)
+            backend = create_backend(config.session_backend, config.hub.state_dir)
+            if args.command == "session-list":
+                for state in backend.list_sessions():
+                    print(f"{state.name} attached={state.attached_clients}")
+            elif args.command == "session-detach":
+                backend.detach(args.session)
+            else:
+                backend.terminate(args.session)
+            return 0
+        except (BackendError, GatewayError, ValueError, OSError) as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
 
     if args.command == "preflight":
         if args.timeout is not None and not 1 <= args.timeout <= 120:

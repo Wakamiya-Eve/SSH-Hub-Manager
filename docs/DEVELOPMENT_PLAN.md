@@ -54,14 +54,18 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 
 **Acceptance:** pytest execution and real detach/reattach tests are deferred to SH-09.
 
-### SH-04 — Persistent shell path
+### SH-04 — Persistent shell path — code implemented, acceptance pending
 - Implement target-specific SSH listeners and authenticated client entry.
 - Route PTY + shell requests to the selected persistent session.
 - Provide optional per-session initialization: working directory, environment variables, and commands.
 - Initialization runs only when creating a new session; reattach does not re-run it.
 - Avoid unsafe shell-string interpolation; validate profile inputs and quote arguments.
 
-**Acceptance:** disconnecting the Windows client does not terminate the Hub-owned outbound SSH shell; reattach restores the same remote process and environment.
+- Use native sshd with one explicit port per configured session and a fixed forced-command entrypoint. Public-key client auth only, no local exec or forwarding; SFTP remains disabled until SH-05.
+- Initialize the actual interactive Bash via a temporary rcfile; no-profile sessions use the native remote login shell (including QWRT ash). Do not run initialization on reattach.
+- Restrict tmux client keybindings and expose local CLI controls. Existing live sessions must be explicitly closed before changing their routing or profile.
+
+**Acceptance:** pytest execution, actual sshd/PTY login, disconnect and reattach with unchanged remote PID/cwd/environment are deferred to SH-09.
 
 ### SH-05 — SFTP subsystem relay (critical MobaXterm requirement)
 - Detect SFTP subsystem requests separately from interactive shell requests.

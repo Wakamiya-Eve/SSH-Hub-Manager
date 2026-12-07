@@ -229,10 +229,10 @@ def load_config(path: str | Path) -> HubConfig:
         profile_raw = _table(value, where)
         _keys(profile_raw, {"cwd", "commands", "environment"}, where)
         cwd_value = profile_raw.get("cwd")
-        if cwd_value is not None and (not isinstance(cwd_value, str) or not cwd_value.strip()):
+        if cwd_value is not None and (not isinstance(cwd_value, str) or not cwd_value.strip() or "\x00" in cwd_value):
             raise ConfigError(f"{where}.cwd must be a non-empty string when provided")
         commands_value = profile_raw.get("commands", [])
-        if not isinstance(commands_value, list) or any(not isinstance(item, str) or not item.strip() for item in commands_value):
+        if not isinstance(commands_value, list) or any(not isinstance(item, str) or not item.strip() or "\x00" in item for item in commands_value):
             raise ConfigError(f"{where}.commands must be an array of non-empty strings")
         environment_raw = _table(profile_raw.get("environment"), f"{where}.environment")
         environment: dict[str, str] = {}
@@ -249,10 +249,13 @@ def load_config(path: str | Path) -> HubConfig:
 
     sessions_raw = _table(raw.get("sessions"), "sessions")
     sessions: dict[str, Session] = {}
+    listener_ports: set[int] = set()
     for name, value in sessions_raw.items():
         where = f"sessions.{name}"
         session_raw = _table(value, where)
-        _keys(session_raw, {"target", "backend", "init_profile", "logging"}, where)
+        _keys(session_raw, {"target", "backend", "init_profile", "logging", "listen_port"}, where)
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", name):
+            raise ConfigError(f"{where} must use a safe 1-64 character session name")
         target_name = _string(session_raw, "target", where)
         if target_name not in targets:
             raise ConfigError(f"{where}.target references unknown target '{target_name}'")
@@ -261,12 +264,22 @@ def load_config(path: str | Path) -> HubConfig:
             init_profile = None
         if init_profile is not None and (not isinstance(init_profile, str) or init_profile not in profiles):
             raise ConfigError(f"{where}.init_profile references unknown profile '{init_profile}'")
+        session_backend = _string(session_raw, "backend", where, backend.kind)
+        if session_backend != backend.kind:
+            raise ConfigError(f"{where}.backend must match the configured session_backend.type")
+        listen_port = None
+        if "listen_port" in session_raw:
+            listen_port = _integer(session_raw, "listen_port", where, 0, 1024, 65535)
+            if listen_port in listener_ports:
+                raise ConfigError(f"{where}.listen_port duplicates another session listener")
+            listener_ports.add(listen_port)
         sessions[name] = Session(
             name=name,
             target=target_name,
-            backend=_string(session_raw, "backend", where, backend.kind),
+            backend=session_backend,
             init_profile=init_profile,
             logging=_boolean(session_raw, "logging", where, True),
+            listen_port=listen_port,
         )
 
     return HubConfig(

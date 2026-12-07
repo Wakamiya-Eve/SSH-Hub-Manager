@@ -1,0 +1,60 @@
+"""Persistent shell routing; independent of SSH server and SFTP lifecycle."""
+
+from __future__ import annotations
+
+import os
+import sys
+from typing import Mapping
+
+from ..backends import BackendError, create_backend
+from ..models import HubConfig, Session
+from ..profiles import build_profile_command
+from ..transport import build_target_command
+
+
+class GatewayError(ValueError):
+    pass
+
+
+def resolve_session(config: HubConfig, name: str) -> Session:
+    session = config.sessions.get(name)
+    if session is None:
+        raise GatewayError(f"unknown session: {name}")
+    if not config.targets[session.target].enabled:
+        raise GatewayError("session target is disabled")
+    if session.backend != config.session_backend.kind:
+        raise GatewayError("session backend does not match configured backend")
+    return session
+
+
+def open_session(config: HubConfig, name: str, *, backend_factory=create_backend) -> int:
+    session = resolve_session(config, name)
+    backend = backend_factory(config.session_backend, config.hub.state_dir)
+
+    def launch() -> list[str]:
+        profile = config.init_profiles[session.init_profile] if session.init_profile else None
+        return build_target_command(config, session.target, mode="shell",
+                                    shell_command=build_profile_command(profile))
+
+    backend.ensure_session(session.name, launch)
+    # If the target exits between ensure and attach, report the failure.
+    # Do not loop/recreate/replay automatically.
+    return backend.attach(session.name)
+
+
+def dispatch_shell(config: HubConfig, name: str, *,
+                   environ: Mapping[str, str] | None = None,
+                   is_terminal: bool | None = None,
+                   backend_factory=create_backend) -> int:
+    """Entrypoint for a fixed sshd ForceCommand.
+
+    SH-04 only permits a real interactive shell/PTY request. Exec and subsystem
+    requests are rejected, never executed locally. SH-05 adds SFTP dispatch.
+    """
+    env = os.environ if environ is None else environ
+    terminal = (sys.stdin.isatty() and sys.stdout.isatty()) if is_terminal is None else is_terminal
+    if "SSH_ORIGINAL_COMMAND" in env:
+        raise GatewayError("SSH exec/subsystem requests are not supported in SH-04")
+    if not env.get("SSH_TTY") or not terminal:
+        raise GatewayError("an SSH PTY is required for a persistent shell")
+    return open_session(config, name, backend_factory=backend_factory)

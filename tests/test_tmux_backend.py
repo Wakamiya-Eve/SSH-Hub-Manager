@@ -19,6 +19,8 @@ class FakeTmux:
             if not self.sessions:
                 return subprocess.CompletedProcess(argv, 1, "", "no server running on test")
             return subprocess.CompletedProcess(argv, 0, "".join(f"{n}\t{c}\n" for n, c in self.sessions.items()), "")
+        if op == "show-options":
+            return subprocess.CompletedProcess(argv, 0, "v1\n", "")
         if op == "new-session":
             self.sessions[args[args.index("-s") + 1]] = 0
         if op == "kill-session":
@@ -62,7 +64,9 @@ def test_socket_isolation_and_argv_quoting(backend, monkeypatch):
     monkeypatch.setenv("TMUX", "other")
     b.ensure_session("lab", lambda: ["ssh", "user@host", "echo a; echo b"])
     argv, kwargs = next((a, k) for a, k in fake.calls if a[5] == "new-session")
-    assert argv[:5] == ["/usr/bin/tmux", "-S", str(b.socket), "-f", "/dev/null"]
+    assert argv[:5] == ["/usr/bin/tmux", "-S", str(b.socket), "-f", str(b.config_file)]
+    assert "set -g prefix None" in b.config_file.read_text()
+    assert "unbind-key -a -T root" in b.config_file.read_text()
     assert argv[-1] == "exec ssh user@host 'echo a; echo b'"
     assert "TMUX" not in kwargs["env"]
 

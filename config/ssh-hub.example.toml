@@ -65,18 +65,35 @@ identity_file = "~/.ssh/ssh-hub-manager/gpu14"
 connect_timeout = 10
 
 [sessions.n2830-default]
+listen_port = 2201
 target = "n2830"
 backend = "tmux"
 init_profile = "none"
 logging = true
 
 [sessions.n2830-workspace]
+listen_port = 2202
 target = "n2830"
 backend = "tmux"
 init_profile = "n2830-workspace"
 logging = true
 
+[sessions.qwrt-default]
+listen_port = 2203
+target = "qwrt"
+init_profile = "none"
+
+[sessions.gpu13-default]
+listen_port = 2213
+target = "gpu13"
+init_profile = "none"
+
+[sessions.gpu14-default]
+listen_port = 2214
+target = "gpu14"
+init_profile = "none"
+
 [init_profiles.n2830-workspace]
 cwd = "~/workspace"
-commands = []
-environment = {}
+commands = [] # e.g. ["source .venv/bin/activate"]
+environment = {} # literal values; use commands for shell expansion

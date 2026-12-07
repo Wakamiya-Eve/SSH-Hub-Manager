@@ -1,0 +1,185 @@
+"""SH-04 routing, listener and profile regression tests."""
+
+from dataclasses import replace
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+import pytest
+
+from ssh_hub_manager.cli import main
+from ssh_hub_manager.config import ConfigError, load_config
+from ssh_hub_manager.gateway.listener import render_listener_config
+from ssh_hub_manager.gateway.shell import GatewayError, dispatch_shell, open_session
+from ssh_hub_manager.models import InitProfile
+from ssh_hub_manager.profiles import ProfileError, build_profile_command
+
+
+class FakeBackend:
+    def __init__(self):
+        self.sessions = {}
+        self.attachments = []
+
+    def ensure_session(self, name, launch):
+        if name in self.sessions:
+            return False
+        self.sessions[name] = launch()
+        return True
+
+    def attach(self, name):
+        self.attachments.append(name)
+        return 0
+
+
+def _listener_config(configured):
+    path, _, _, _ = configured
+    raw = path.read_text().replace("logging = true", "logging = true\nlisten_port = 2201")
+    path.write_text(raw)
+    return load_config(path)
+
+
+def test_default_session_reuses_existing_process_without_key(configured):
+    _, config, key, _ = configured
+    backend = FakeBackend()
+    factory = lambda *_: backend
+    assert open_session(config, "test-default", backend_factory=factory) == 0
+    argv = backend.sessions["test-default"]
+    assert "-tt" in argv
+    assert argv[-1] == "tester@192.0.2.10"
+    key.unlink()
+    assert open_session(config, "test-default", backend_factory=factory) == 0
+    assert backend.sessions["test-default"] is argv
+    assert backend.attachments == ["test-default", "test-default"]
+
+
+def test_distinct_profiles_are_independent(configured):
+    _, config, _, _ = configured
+    base = config.sessions["test-default"]
+    profile = InitProfile("work", cwd="~/work", commands=("source .venv/bin/activate",),
+                          environment={"MODE": "dev"})
+    config = replace(config, sessions={base.name: base, "work": replace(base, name="work", init_profile="work")},
+                     init_profiles={"work": profile})
+    backend = FakeBackend()
+    for name in ("test-default", "work"):
+        assert open_session(config, name, backend_factory=lambda *_: backend) == 0
+    assert backend.sessions["test-default"][-1] == "tester@192.0.2.10"
+    assert backend.sessions["work"][-1] == build_profile_command(profile)
+
+
+def test_dispatch_requires_pty_and_rejects_exec(configured):
+    _, config, _, _ = configured
+    def forbidden(*_):
+        pytest.fail("must not reach backend")
+    for env, terminal in [
+        ({}, True), ({"SSH_TTY": "/dev/pts/1"}, False),
+        ({"SSH_TTY": "/dev/pts/1", "SSH_ORIGINAL_COMMAND": "id"}, True),
+        ({"SSH_TTY": "/dev/pts/1", "SSH_ORIGINAL_COMMAND": ""}, True),
+    ]:
+        with pytest.raises(GatewayError):
+            dispatch_shell(config, "test-default", environ=env, is_terminal=terminal,
+                           backend_factory=forbidden)
+    backend = FakeBackend()
+    assert dispatch_shell(config, "test-default", environ={"SSH_TTY": "/dev/pts/1"},
+                          is_terminal=True, backend_factory=lambda *_: backend) == 0
+
+
+def test_disabled_and_unknown_session_fail(configured):
+    _, config, _, _ = configured
+    with pytest.raises(GatewayError, match="unknown session"):
+        open_session(config, "missing")
+    disabled = replace(config, targets={"test": replace(config.targets["test"], enabled=False)})
+    with pytest.raises(GatewayError, match="disabled"):
+        open_session(disabled, "test-default")
+
+
+def test_listener_is_fixed_key_only_and_has_no_sftp(configured):
+    config = _listener_config(configured)
+    output = render_listener_config(config, "test-default", user="hubuser",
+                                    host_key=Path("/etc/ssh/ssh_host_ed25519_key"),
+                                    python_executable="/opt/hub/.venv/bin/python")
+    for line in (
+        "Port 2201", "ListenAddress 127.0.0.1", "AllowUsers hubuser",
+        "PermitRootLogin no", "AuthenticationMethods publickey",
+        "PasswordAuthentication no", "DisableForwarding yes",
+        "PermitUserRC no", "PermitTTY yes",
+        f"ForceCommand /opt/hub/.venv/bin/python -m ssh_hub_manager --config {config.source_path} gateway-shell test-default",
+    ):
+        assert line in output.splitlines()
+    assert not any(line.startswith("Subsystem ") for line in output.splitlines())
+
+
+def test_listener_rejects_root_wildcard_and_unsafe_paths(configured):
+    config = _listener_config(configured)
+    kwargs = {"user": "hubuser", "host_key": Path("/etc/ssh/host_key"),
+              "python_executable": "/usr/bin/python3"}
+    with pytest.raises(GatewayError, match="non-root"):
+        render_listener_config(config, "test-default", **{**kwargs, "user": "root"})
+    for host in ("0.0.0.0", "::", "fe80::1%bad\nPort 1234"):
+        modified = replace(config, hub=replace(config.hub, listen_host=host))
+        with pytest.raises(GatewayError):
+            render_listener_config(modified, "test-default", **kwargs)
+    with pytest.raises(GatewayError, match="safe ASCII"):
+        render_listener_config(config, "test-default", **{**kwargs, "host_key": Path("/tmp/key bad")})
+
+
+def test_duplicate_listener_ports_and_backend_mismatch_rejected(configured):
+    path, _, _, _ = configured
+    raw = path.read_text().replace("logging = true", "logging = true\nlisten_port = 2201")
+    path.write_text(raw + '\n[sessions.other]\ntarget = "test"\nlisten_port = 2201\n')
+    with pytest.raises(ConfigError, match="duplicates"):
+        load_config(path)
+    path.write_text(raw.replace('backend = "tmux"', 'backend = "other"'))
+    with pytest.raises(ConfigError, match="must match"):
+        load_config(path)
+
+
+def test_cli_gateway_config(configured, capsys):
+    config = _listener_config(configured)
+    assert main(["--config", str(config.source_path), "gateway-config", "test-default",
+                 "--user", "hubuser", "--host-key", "/etc/ssh/host_key"]) == 0
+    assert "Port 2201" in capsys.readouterr().out
+
+
+def test_profile_literals_and_validation():
+    assert build_profile_command(None) is None
+    profile = InitProfile("test", cwd="~/space path",
+                          environment={"VALUE": "$(touch /tmp/never-run); literal"})
+    command = build_profile_command(profile)
+    assert command.startswith("exec bash -c ")
+    wrapper = shlex.split(command)[3]
+    assert "ssh-hub-rc." in wrapper
+    assert "bash --rcfile" in wrapper
+    with pytest.raises(ProfileError, match="environment"):
+        build_profile_command(InitProfile("invalid", environment={"BAD-NAME": "x"}))
+
+
+def test_profile_initializes_actual_interactive_bash(tmp_path):
+    """Local Bash subprocess; no real target or tmux needed."""
+    home = tmp_path / "home"
+    home.mkdir()
+    work = home / "space path"
+    work.mkdir()
+    (home / ".bashrc").write_text(":\n")
+    (work / "activate").write_text("export VIRTUAL_ENV=local-test\n")
+    profile = InitProfile("work", cwd="~/space path",
+                          environment={"VALUE": "$(echo not-evaluated); literal"},
+                          commands=("source ./activate", "local_value=kept", "my_func() { printf function-ok; }"))
+    result = subprocess.run(build_profile_command(profile), shell=True, executable="/bin/sh",
+                            input='printf "CHECK:%s|%s|%s|%s|" "$PWD" "$VALUE" "$VIRTUAL_ENV" "$local_value"\nmy_func\nexit\n',
+                            env={**os.environ, "HOME": str(home), "TMPDIR": str(tmp_path),
+                                 "TERM": "dumb"}, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert f"CHECK:{work}|$(echo not-evaluated); literal|local-test|kept|function-ok" in result.stdout
+    assert not list(tmp_path.glob("ssh-hub-rc.*"))
+
+
+def test_failed_profile_does_not_leave_partial_shell(tmp_path):
+    profile = InitProfile("bad", cwd=str(tmp_path / "missing"))
+    result = subprocess.run(build_profile_command(profile), shell=True, executable="/bin/sh",
+                            input="echo MUST_NOT_RUN\nexit\n", text=True,
+                            capture_output=True, timeout=10,
+                            env={**os.environ, "HOME": str(tmp_path), "TMPDIR": str(tmp_path), "TERM": "dumb"})
+    assert result.returncode != 0
+    assert "initialization cd failed" in result.stderr
+    assert "MUST_NOT_RUN" not in result.stdout
