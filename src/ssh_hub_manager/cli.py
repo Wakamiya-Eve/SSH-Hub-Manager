@@ -1,15 +1,115 @@
-"""Initial CLI placeholder.
+"""Command-line interface for SH-01 configuration and preflight operations."""
 
-The command implementation is intentionally deferred to SH-01 so the first
-repository commit does not imply that gateway functionality already exists.
-"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from . import __version__
+from .config import ConfigError, load_config
+from .environment import check_environment
+from .models import SessionBackendConfig
+from .preflight import preflight_targets
 
 
-def main() -> int:
-    raise SystemExit(
-        "SSH Hub Manager is bootstrapped but not implemented yet. "
-        "See docs/DEVELOPMENT_PLAN.md."
-    )
+def _default_config() -> Path:
+    configured = os.environ.get("SSH_HUB_CONFIG")
+    if configured:
+        return Path(configured).expanduser()
+    return Path("~/.config/ssh-hub-manager/config.toml").expanduser()
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ssh-hub", description="SSH Hub Manager administration CLI")
+    parser.add_argument("--version", action="version", version=f"ssh-hub {__version__}")
+    parser.add_argument("--config", type=Path, default=_default_config(), help="TOML configuration file")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("config-check", help="parse and validate the TOML configuration")
+    subparsers.add_parser("env-check", help="check Linux, Python, OpenSSH and persistence backend")
+    subparsers.add_parser("targets", help="list configured target aliases")
+    preflight = subparsers.add_parser("preflight", help="test non-interactive SSH access to targets")
+    preflight.add_argument("--target", help="test only one configured target alias")
+    preflight.add_argument("--timeout", type=int, help="override per-target SSH connect timeout (1-120s)")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command == "env-check":
+        backend = SessionBackendConfig(kind="tmux", command="tmux")
+        if args.config.is_file():
+            try:
+                backend = load_config(args.config).session_backend
+            except ConfigError as exc:
+                print(f"[FAIL] config: {exc}", file=sys.stderr)
+                return 2
+        report = check_environment(backend)
+        for item in report.checks:
+            marker = "OK" if item.available else ("FAIL" if item.required else "WARN")
+            print(f"[{marker}] {item.name}: {item.detail}")
+        return 0 if report.ok else 1
+
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        print(f"[FAIL] config: {exc}", file=sys.stderr)
+        return 2
+
+    if args.command == "config-check":
+        enabled = sum(1 for target in config.targets.values() if target.enabled)
+        print(f"[OK] configuration valid: {config.source_path}")
+        print(
+            f"[INFO] targets={len(config.targets)} enabled={enabled} "
+            f"sessions={len(config.sessions)} providers={len(config.credential_providers)}"
+        )
+        return 0
+
+    if args.command == "targets":
+        if not config.targets:
+            print("No targets configured.")
+            return 0
+        for target in config.targets.values():
+            status = "enabled" if target.enabled else "disabled"
+            endpoint = (
+                f"{target.user}@{target.host}:{target.port}"
+                if target.host.casefold() != "change_me"
+                else "not configured"
+            )
+            print(f"{target.name:20} {status:8} {endpoint}")
+        return 0
+
+    if args.command == "preflight":
+        if args.timeout is not None and not 1 <= args.timeout <= 120:
+            print("[FAIL] --timeout must be between 1 and 120 seconds", file=sys.stderr)
+            return 2
+        try:
+            results = preflight_targets(
+                config, target_name=args.target, timeout=args.timeout
+            )
+        except ValueError as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 2
+        attempted = 0
+        failed = 0
+        for result in results:
+            if result.status == "skipped":
+                print(f"[SKIP] {result.target}: {result.detail}")
+            elif result.status == "connected":
+                attempted += 1
+                print(f"[OK] {result.target}: {result.detail}")
+            else:
+                attempted += 1
+                failed += 1
+                print(f"[FAIL] {result.target}: {result.detail}")
+        if attempted == 0:
+            print("[WARN] no enabled targets were tested")
+            return 2
+        print(f"[SUMMARY] tested={attempted} connected={attempted - failed} failed={failed}")
+        return 1 if failed else 0
+
+    return 2
 
 
 if __name__ == "__main__":

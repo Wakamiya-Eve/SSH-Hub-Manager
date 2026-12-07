@@ -8,9 +8,13 @@ venv/
 *.raw
 *.pem
 *.key
+*.ed25519
+*.rsa
+id_*
 known_hosts
 authorized_keys
 config/ssh-hub.toml
+config/ssh-hub.local.toml
 state/
 dist/
 build/

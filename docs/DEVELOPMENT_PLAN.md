@@ -12,26 +12,29 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 2. **Dispatch by SSH channel request.** Interactive shell/PTY requests attach to a persistent Hub-side session. An SFTP subsystem request starts a separate downstream `ssh -T -s target sftp` process and relays its stdin/stdout/stderr as an SSH subsystem channel.
 3. **Keep shell and SFTP lifecycles independent.** The persistent shell survives Windows disconnects. SFTP is created on demand and may close without affecting the shell.
 4. **Use Hub-local credentials in phase one.** Target private keys remain on the Hub with strict file permissions. Target host keys are verified using a managed known_hosts file; do not disable host-key checking.
-5. **Reserve a credential-provider interface.** A future Windows Agent Forwarding provider can supply signing operations for outbound SSH without storing target private keys on the Hub. It must not be required for phase one.
+5. **Reserve a credential-provider interface.** A future Windows Agent Forwarding provider can supply signing operations for outbound SSH without storing target private keys on the Hub. It must not be required for phase-one operation.
 6. **Abstract persistence backend selection.** tmux is the first backend. Select it through configuration and a small backend interface. Other operating-system families may use another supported tool or backend adapter.
 7. **Prefer small components.** Python standard library, OpenSSH, tmux, and systemd are sufficient for the first releases. No database, web UI, message broker, or container platform is planned.
 
 ## Milestones
 
-### SH-00 — Repository bootstrap (this commit series)
+### SH-00 — Repository bootstrap — complete
 - Add project overview, architecture, plan, configuration examples, source package skeleton, scripts, service example, and tests layout.
 - No production gateway implementation is claimed.
 
-### SH-01 — Runtime and configuration foundation
-- Detect Linux platform and required executables.
-- Load and validate YAML-free or optional-YAML configuration (prefer TOML from Python standard library initially).
-- Define target, listener, credential-provider, session-backend, initialization-profile, and logging settings.
-- Add safe config validation and redacted diagnostics.
+### SH-01 — Runtime and configuration foundation — complete
+- Detect Linux platform and required executables: Python 3.11+, OpenSSH client, ssh-keygen, and the configured session backend command.
+- Load and strictly validate TOML using Python's standard-library `tomllib`.
+- Define immutable data models for Hub settings, client auth, targets, sessions, initialization profiles, session backend, and credential providers.
+- Provide CLI commands: `config-check`, `env-check`, `targets`, and `preflight`.
+- Implement Hub-local key preflight with BatchMode, public-key-only authentication, strict known_hosts verification, connection timeout, and no shell interpolation.
+- Recognize `forwarded_agent` as a reserved provider kind, but report it as not implemented until SH-08.
+- Add pytest unit tests for parsing, validation, environment checks, SSH argv construction, failure handling, and CLI behavior.
 
-**Acceptance:** a config-check command validates generic target definitions without requiring the example machines.
+**Acceptance:** a generic configuration validates without embedding the example machines; preflight can test each enabled target from the Hub host. Real network acceptance must be run on the selected Hub node after its local config, keys, and known_hosts have been provisioned.
 
 ### SH-02 — Hub-local target credentials and host verification
-- Define target aliases using OpenSSH config or explicit structured options.
+- Refine target aliases using OpenSSH config or explicit structured options.
 - Support Hub-local private key paths and per-target known_hosts policy.
 - Add key-permission checks and connection preflight.
 - Do not copy Windows private keys automatically; operators explicitly provision Hub-specific keys.
@@ -86,7 +89,7 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 
 ### SH-08 — Windows Agent Forwarding extension
 - Implement a credential-provider contract without changing gateway routing or session-backend APIs.
-- Support forwarded agent sockets only while available; expose clear unavailable/expired state.
+- Support forwarded-agent sockets only while available; expose clear unavailable/expired state.
 - Refresh the socket reference on each new client login and allow an explicit refresh inside existing sessions.
 - Do not promise new authentication after Windows disconnects; already established downstream SSH sessions may continue.
 

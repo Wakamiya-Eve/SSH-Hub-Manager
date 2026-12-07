@@ -1,5 +1,5 @@
-# Example only. Copy to a private local config and replace all placeholders.
-# Do not commit private keys, known_hosts, real addresses, or credentials.
+# Copy to ~/.config/ssh-hub-manager/config.toml and edit locally.
+# This example intentionally contains no real host addresses, usernames, or keys.
 
 [hub]
 listen_host = "127.0.0.1"
@@ -7,47 +7,59 @@ state_dir = "~/.local/state/ssh-hub-manager"
 log_dir = "~/.local/state/ssh-hub-manager/logs"
 
 [client_auth]
-# Phase one: public-key authentication at the Hub boundary.
 authorized_keys_file = "~/.config/ssh-hub-manager/authorized_keys"
 
 [session_backend]
-# Backend is selected by configuration, not hard-coded in target definitions.
 type = "tmux"
 command = "tmux"
 
 [credentials]
-# Phase one implementation.
-provider = "hub_local"
 known_hosts_file = "~/.ssh/known_hosts"
 strict_host_key_checking = true
 
+[credentials.providers.hub_local]
+type = "hub_local"
+
+# Reserved extension point. SH-01 recognizes this provider type in config,
+# but outbound Windows Agent Forwarding is not implemented until SH-08.
+[credentials.providers.windows_agent]
+type = "forwarded_agent"
+
 [targets.n2830]
-host = "REPLACE_WITH_HOST_OR_IP"
+enabled = false
+host = "CHANGE_ME"
 port = 22
-user = "REPLACE_WITH_USER"
-identity_file = "~/.ssh/ssh-hub-manager/n2830"
+user = "CHANGE_ME"
 credential_provider = "hub_local"
+identity_file = "~/.ssh/ssh-hub-manager/n2830"
+connect_timeout = 8
 
 [targets.qwrt]
-host = "REPLACE_WITH_HOST_OR_IP"
+enabled = false
+host = "CHANGE_ME"
 port = 22
-user = "REPLACE_WITH_USER"
-identity_file = "~/.ssh/ssh-hub-manager/qwrt"
+user = "CHANGE_ME"
 credential_provider = "hub_local"
+identity_file = "~/.ssh/ssh-hub-manager/qwrt"
+connect_timeout = 8
 
 [targets.gpu13]
-host = "REPLACE_WITH_HOST_OR_IP"
+enabled = false
+host = "CHANGE_ME"
 port = 22
-user = "REPLACE_WITH_USER"
-identity_file = "~/.ssh/ssh-hub-manager/gpu13"
+user = "CHANGE_ME"
 credential_provider = "hub_local"
+identity_file = "~/.ssh/ssh-hub-manager/gpu13"
+connect_timeout = 10
 
 [targets.gpu14]
-host = "REPLACE_WITH_HOST_OR_IP"
+enabled = false
+host = "CHANGE_ME"
 port = 22
-user = "REPLACE_WITH_USER"
-identity_file = "~/.ssh/ssh-hub-manager/gpu14"
+user = "CHANGE_ME"
 credential_provider = "hub_local"
+identity_file = "~/.ssh/ssh-hub-manager/gpu14"
+connect_timeout = 10
 
 [sessions.n2830-default]
 target = "n2830"
@@ -65,7 +77,3 @@ logging = true
 cwd = "~/workspace"
 commands = []
 environment = {}
-
-# Future extension point; not active in phase one:
-# [credentials.providers.windows_agent]
-# type = "forwarded_agent"

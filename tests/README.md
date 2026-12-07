@@ -1,10 +1,17 @@
 # Tests
 
-Planned test layers:
+SH-01 unit tests cover:
 
-- Unit: config parsing, validation, target selection, credential-provider contract, backend interface.
-- Integration: tmux persistence, outbound SSH preflight, SFTP subsystem byte-stream relay.
-- Client compatibility: MobaXterm terminal attach and left-side SFTP operations.
-- Reliability: client disconnect/reconnect, network interruption, target restart, Hub restart, log rotation.
+- TOML parsing, relative-path resolution, defaults, references, and invalid values.
+- Linux/Python/OpenSSH/session-backend dependency reporting.
+- Non-interactive SSH command construction, strict host-key policy, local key permissions, timeout/error handling, and the reserved Agent provider state.
+- CLI config-check, target listing, and preflight argument handling.
 
-SFTP relay tests must verify binary transparency and must not rely on a real GPU machine.
+Run from the repository root:
+
+```bash
+pip install -e '.[dev]'
+pytest -q
+```
+
+Future integration tests must cover tmux persistence and binary-clean SFTP subsystem relay. MobaXterm acceptance must include target-side directory listing, upload, download, rename, delete, and reconnect.

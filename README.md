@@ -1,66 +1,58 @@
 # SSH Hub Manager
 
-A small, script-oriented SSH workspace gateway for keeping outbound SSH sessions alive on an always-on Linux node while preserving a normal SSH/SFTP workflow from Windows clients such as MobaXterm.
+A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Project status: repository bootstrap and architecture planning. No production gateway or session manager is implemented yet.
+> Status: SH-00 repository bootstrap and SH-01 configuration/runtime foundation are complete. The SSH gateway, persistent shell path, and SFTP subsystem relay are not implemented yet.
 
-## Goals
+## SH-01 capabilities
 
-- Run on a general-purpose Linux host (initial deployment target: an Armbian box).
-- Keep outbound SSH shell connections alive on the Hub when the Windows client sleeps or shuts down.
-- Expose a target-specific logical SSH endpoint on the Hub. A Windows SSH client connects to that endpoint as if it were opening a normal target session.
-- Dispatch interactive shell requests to a persistent session on the Hub.
-- Dispatch SFTP subsystem requests through a separate outbound SSH/SFTP connection to the real target, so the SFTP browser sees the target filesystem rather than the Hub filesystem.
-- In the first implementation, authenticate from the Hub to targets with keys stored on the Hub.
-- Define a credential-provider boundary for a later Windows SSH Agent Forwarding implementation.
-- Keep target definitions, initialization profiles, session backend selection, and logging policy configurable and independent of the example machines.
+- Python 3.11+ package and `ssh-hub` CLI entry point.
+- Strict TOML configuration parsing and validation using the Python standard library.
+- Immutable data models for targets, sessions, initialization profiles, session backends, and credential-provider configuration.
+- Linux, OpenSSH client, ssh-keygen, and configured persistence-backend checks.
+- Non-interactive SSH preflight with public-key authentication, strict host-key checking, timeouts, and no password prompts.
+- pytest unit tests for config parsing, environment checks, preflight command construction, and CLI behavior.
 
-## Core architecture
+## Quick start
 
-The gateway terminates the incoming SSH connection on the Hub and creates a separate outbound SSH connection to the selected target:
-
-- **Shell channel:** a session backend on the Hub (tmux first) owns the outbound `ssh -tt` process. Detaching or losing the Windows client does not terminate that Hub-side session.
-- **SFTP subsystem:** the gateway starts `ssh -T -s <target> sftp` and relays the subsystem byte stream. SFTP is on-demand and independent of the persistent shell.
-- **Credentials:** phase one uses Hub-local private keys and strict target host-key verification. The Windows Agent provider is reserved behind an interface; it is not required for phase-one operation.
-- **Persistence backend:** tmux is the first backend, selected by configuration. The core should not hard-code Debian/Armbian package names or assume tmux is the only possible backend.
-
-This is an SSH application-layer gateway, not a transparent TCP tunnel. The Windows client authenticates the Hub's SSH host key; the Hub separately authenticates and verifies the target. This termination point is necessary to keep the outbound shell alive independently of Windows.
-
-## Initial test targets
-
-The first deployment will use one selected Armbian Hub node and these targets:
-
-- N2830 — primary Linux target
-- QWRT — LAN/router integration target
-- GPU-13 and GPU-14 — remote Linux targets
-
-These are test fixtures only. No IP address, username, key path, or other machine-specific value belongs in the project defaults.
-
-## Repository layout
-
-```text
-config/                 Example and local configuration
-docs/                   Architecture and development plan
-src/ssh_hub_manager/    Small Python control-plane package
-  backends/             Pluggable persistence backends (tmux first)
-  gateway/              SSH channel dispatch and protocol relay
-scripts/                Host setup and operational scripts
-deploy/systemd/          Example service units
-tests/                  Unit and integration tests
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e '.[dev]'
+mkdir -p ~/.config/ssh-hub-manager
+cp config/ssh-hub.example.toml ~/.config/ssh-hub-manager/config.toml
+ssh-hub --config ~/.config/ssh-hub-manager/config.toml config-check
+ssh-hub --config ~/.config/ssh-hub-manager/config.toml env-check
+ssh-hub --config ~/.config/ssh-hub-manager/config.toml targets
 ```
 
-## Design constraints
+Edit the copied config locally: enable the targets you want to test, set their actual host/user values, install Hub-side private keys, and populate the configured known_hosts file. Do not commit the local config or credentials.
 
-- Prefer OpenSSH, tmux, systemd, and the Python standard library over a large framework.
-- No database, web dashboard, container runtime, or orchestration layer in the initial scope.
-- Do not expose the gateway listener to the public Internet by default; bind it to a trusted LAN/EasyTier address and use key-based client authentication.
-- Do not log SFTP protocol payloads. Shell output logs must be permission-restricted because they may contain sensitive operational data.
-- Do not silently replay commands after a target connection fails.
-- A Hub reboot or a Hub-to-target network outage ends the current downstream SSH process. Automatic recovery may create a new shell and re-run initialization, but cannot resurrect an arbitrary process unless the target itself provides persistence.
+Run connectivity checks from the intended Hub Linux node:
 
-## Development plan
+```bash
+ssh-hub --config ~/.config/ssh-hub-manager/config.toml preflight
+ssh-hub --config ~/.config/ssh-hub-manager/config.toml preflight --target gpu13
+```
+
+Preflight is non-interactive by design. It fails rather than prompting for passwords or accepting an unknown/changed host key. A successful result proves that the Hub can authenticate to the target and execute a harmless `true` command; it does not yet create a persistent session.
+
+## Development
+
+```bash
+pip install -e '.[dev]'
+pytest
+```
 
 See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Security and scope
+
+- The public example config contains aliases only; it does not publish real private-network addresses, usernames, key paths, or credentials.
+- Hub-local keys are the only implemented outbound credential mode. `forwarded_agent` is recognized as a reserved configuration type and reports as unsupported until SH-08.
+- Host-key checking is enabled by default. Unknown or changed target keys must be verified and added by the operator.
+- No listener, database, dashboard, or SSH channel gateway is implemented in SH-01.
+- SFTP subsystem forwarding remains a mandatory core milestone, not replaced by browsing the Hub filesystem.
 
 ## License
 
