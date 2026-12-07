@@ -161,20 +161,17 @@ class TmuxBackend:
                 raise BackendError("invalid launch argv")
 
             instance = None
-            gate_argv = None
             if log is not None:
                 instance = new_instance(log, name)
-                gate_argv = [
+                # The gate is the only temporary process in the pane. It waits
+                # for the recorder's ready file, then execs outbound SSH.
+                pane_argv = [
                     sys.executable, "-m", "ssh_hub_manager.session_log",
                     "gate", str(instance), "--", *argv,
                 ]
-                # Keep the new pane alive while its recorder is initialized.
-                # A single bounded sleep process replaces the shell polling
-                # bootstrap; respawn-pane later replaces it with the gate.
-                hold_seconds = max(60, int(self.logger_ready_timeout) + 30)
-                command = f"exec /bin/sleep {hold_seconds}"
             else:
-                command = "exec " + shlex.join(argv)
+                pane_argv = argv
+            command = "exec " + shlex.join(pane_argv)
 
             args = ["new-session", "-d", "-s", name, "-x", "80", "-y", "24"]
             if instance is not None:
@@ -190,7 +187,9 @@ class TmuxBackend:
                 if not re.fullmatch(r"%\d+", pane):
                     raise BackendError("tmux did not return a valid pane ID")
 
-                self._control(["set-option", "-t", "=" + name,
+                # set-option's -t is a pane target. Use the pane ID returned
+                # by new-session, not a session-name target.
+                self._control(["set-option", "-t", pane,
                                "@ssh-hub-log-instance", instance.name])
 
                 settings = log.settings
@@ -202,13 +201,13 @@ class TmuxBackend:
                 # pipe-pane expands tmux formats; escape literal #.
                 self._control(["pipe-pane", "-O", "-t", pane, logger.replace("#", "##")])
 
-                # Do not start the outbound SSH process until the recorder
-                # has opened its files and atomically published readiness.
+                # The gate waits up to 15 seconds; the Hub's readiness deadline
+                # is shorter, so it cannot start SSH after a failed setup.
                 deadline = time.monotonic() + self.logger_ready_timeout
                 while not (instance / "ready").is_file():
                     if self.health(name) is None:
                         raise BackendError(
-                            "tmux startup holder exited before terminal logger became ready"
+                            "tmux gate pane exited before terminal logger became ready"
                         )
                     if time.monotonic() >= deadline:
                         raise BackendError("terminal logger readiness timeout")
@@ -220,13 +219,6 @@ class TmuxBackend:
                     raise BackendError(
                         f"terminal logger did not enter recording state: {status or 'unknown'}"
                     )
-
-                # Replace the temporary sleep process in the same pane.
-                # The pane identity and its pipe-pane recorder remain in place.
-                self._control([
-                    "respawn-pane", "-k", "-t", pane,
-                    "exec " + shlex.join(gate_argv),
-                ])
             except Exception as exc:
                 try:
                     self._control(["kill-session", "-t", "=" + name])
@@ -238,7 +230,6 @@ class TmuxBackend:
                     pass
                 raise
             return True
-
     def archive(self, name: str, log: LogSpec, *, clear_history: bool = True,
                 clear_screen: bool = False) -> tuple[Path, ...]:
         """Rotate persisted data; clear only the identified, recorded pane."""
@@ -248,14 +239,16 @@ class TmuxBackend:
         with self._locked():
             pane = None
             if clear_history and self.health(name) is not None:
-                instance = (self._control(["show-options", "-t", "=" + name,
-                                           "-qv", "@ssh-hub-log-instance"]) or "").strip()
-                if not instance or dict(log_status(log, name)).get(instance) != "recording":
-                    raise BackendError("active session has no healthy logger; archive with --no-clear")
                 pane = (self._control(["display-message", "-p", "-t", "=" + name + ":",
                                        "#{pane_id}"]) or "").strip()
                 if not re.fullmatch(r"%\d+", pane):
                     raise BackendError("cannot identify recorded pane")
+                # show-options also takes a pane target; the session-scoped
+                # user option is resolved from this pane's owning session.
+                instance = (self._control(["show-options", "-t", pane,
+                                           "-qv", "@ssh-hub-log-instance"]) or "").strip()
+                if not instance or dict(log_status(log, name)).get(instance) != "recording":
+                    raise BackendError("active session has no healthy logger; archive with --no-clear")
             paths = archive_session(log, name)
             if pane is not None:
                 # Do not target by session name after rotating: the remote
