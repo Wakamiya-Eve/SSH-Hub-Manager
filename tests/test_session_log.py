@@ -1,7 +1,9 @@
 """SH-06 tests: byte preservation, rotation, lifecycle, and private storage."""
 
 import os
+import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -226,3 +228,61 @@ def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
     operations = [args[0] for args in calls]
     assert operations.index("pipe-pane") < operations.index("kill-session")
     assert "respawn-pane" not in operations
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux executable is required")
+def test_live_tmux_logged_startup_and_pipe_survive_respawn(tmp_path):
+    spec = LogSpec(
+        tmp_path / "logs",
+        LogSettings(max_size_mib=1, rotate_seconds=60, retention_days=1),
+    )
+    backend = TmuxBackend(
+        tmp_path / "state",
+        logger_ready_timeout=5,
+    )
+    name = "live-respawn-probe"
+    marker = "SSH_HUB_PIPE_SURVIVED_RESPAWN"
+    instance = None
+    try:
+        assert backend.ensure_session(
+            name,
+            lambda: [
+                sys.executable,
+                "-c",
+                f"import time; print({marker!r}, flush=True); time.sleep(3)",
+            ],
+            log=spec,
+        )
+        assert backend.health(name) is not None
+        instance_dirs = sorted((spec.root / name).iterdir())
+        instance = instance_dirs[-1]
+
+        deadline = time.monotonic() + 3
+        active = instance / "active.raw"
+        while time.monotonic() < deadline:
+            if active.exists() and marker.encode() in active.read_bytes():
+                break
+            time.sleep(0.05)
+        assert active.exists()
+        assert marker.encode() in active.read_bytes(), (
+            "pane output was not captured after respawn-pane replaced the holder"
+        )
+        assert dict(log_status(spec, name))[instance.name] == "recording"
+
+        backend.terminate(name)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if dict(log_status(spec, name)).get(instance.name) == "closed":
+                break
+            time.sleep(0.05)
+        assert dict(log_status(spec, name))[instance.name] == "closed"
+    finally:
+        try:
+            if backend.health(name) is not None:
+                backend.terminate(name)
+        except BackendError:
+            pass
+        try:
+            backend._control(["kill-server"])
+        except BackendError:
+            pass
