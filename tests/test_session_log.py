@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from ssh_hub_manager.backends import BackendError
 from ssh_hub_manager.config import ConfigError, load_config
 from ssh_hub_manager.models import LogSettings
 from ssh_hub_manager.session_log import (
@@ -157,6 +158,10 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
         return subprocess.CompletedProcess(argv, 0, out, "")
     backend = TmuxBackend(tmp_path / "state", which=lambda _: "tmux", run=fake)
     assert backend.ensure_session("lab", lambda: ["ssh", "user@host"], log=spec)
+    new_command = next(args[-1] for args in calls if args[0] == "new-session")
+    assert 'while [ ! -e "$marker" ]' in new_command
+    assert 'exec "$@"' in new_command
+    assert (instance / "launch").is_file()
     assert not backend.ensure_session("lab", lambda: pytest.fail("must not relaunch"), log=spec)
     write_chunk(instance, b"recorded", spec.settings)
     paths = backend.archive("lab", spec)
@@ -167,3 +172,46 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
     write_chunk(instance, b"more", spec.settings)
     backend.archive("lab", spec, clear_history=False)
     assert sum(a[0] == "clear-history" for a in calls) == 1
+
+
+def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
+    calls = []
+    session = False
+    instance = None
+
+    def fake(argv, **kwargs):
+        nonlocal session, instance
+        args = argv[5:]
+        calls.append(args)
+        op = args[0]
+        out = ""
+        if op == "list-sessions":
+            if not session:
+                return subprocess.CompletedProcess(argv, 1, "", "no server running on test")
+            out = "lab\t0\n"
+        elif op == "new-session":
+            session = True
+            out = "%8\n"
+        elif op == "set-option":
+            instance = spec.root / "lab" / args[-1]
+        elif op == "pipe-pane":
+            # Simulate a recorder process that fails before publishing ready.
+            assert instance is not None
+            assert not (instance / "launch").exists()
+        elif op == "kill-session":
+            session = False
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    backend = TmuxBackend(
+        tmp_path / "state", which=lambda _: "tmux", run=fake,
+        logger_ready_timeout=0.01,
+    )
+    with pytest.raises(BackendError, match="terminal logger readiness timeout"):
+        backend.ensure_session("lab", lambda: ["ssh", "user@host"], log=spec)
+
+    assert not session
+    assert instance is not None
+    assert dict(log_status(spec, "lab"))[instance.name].startswith("failed:")
+    assert not (instance / "launch").exists()
+    operations = [args[0] for args in calls]
+    assert operations.index("pipe-pane") < operations.index("kill-session")

@@ -11,12 +11,15 @@ import sys
 import stat
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Sequence
 
 from .base import BackendError, SessionState
-from ..session_log import LogSpec, archive_session, log_status, new_instance
+from ..session_log import (
+    LogError, LogSpec, archive_session, log_status, mark_startup_failed, new_instance,
+)
 
 
 def validate_session_name(name: str) -> str:
@@ -27,11 +30,15 @@ def validate_session_name(name: str) -> str:
 
 class TmuxBackend:
     def __init__(self, state_dir: Path, command: str = "tmux", *,
-                 which=shutil.which, run=subprocess.run, require_running: bool = False):
+                 which=shutil.which, run=subprocess.run, require_running: bool = False,
+                 logger_ready_timeout: float = 10.0):
         executable = which(command)
         if not executable:
             raise BackendError(f"tmux executable not found: {command}")
+        if logger_ready_timeout <= 0:
+            raise ValueError("logger_ready_timeout must be positive")
         self._run = run
+        self.logger_ready_timeout = logger_ready_timeout
         self.directory = state_dir / "tmux"
         try:
             self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -143,6 +150,34 @@ class TmuxBackend:
         validate_session_name(name)
         return next((item for item in self.list_sessions() if item.name == name), None)
 
+    @staticmethod
+    def _bootstrap_argv(instance: Path, argv: Sequence[str]) -> tuple[list[str], Path]:
+        """Hold the pane open until its recorder is ready, then exec the gate."""
+        marker = instance / "launch"
+        script = (
+            'marker=$1; shift; '
+            'while [ ! -e "$marker" ]; do sleep 0.05; done; '
+            'exec "$@"'
+        )
+        return (
+            ["/bin/sh", "-c", script, "ssh-hub-bootstrap", str(marker), *argv],
+            marker,
+        )
+
+    @staticmethod
+    def _release_bootstrap(marker: Path) -> None:
+        """Atomically release the pane's bootstrap shell."""
+        fd = os.open(
+            marker,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+            0o600,
+        )
+        try:
+            os.write(fd, b"start\n")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
     def ensure_session(self, name: str, launch: Callable[[], Sequence[str]], *,
                        log: LogSpec | None = None) -> bool:
         validate_session_name(name)
@@ -152,45 +187,79 @@ class TmuxBackend:
             argv = list(launch())
             if not argv or any(not isinstance(arg, str) or "\x00" in arg for arg in argv):
                 raise BackendError("invalid launch argv")
-            # Start logging before SSH emits any output. The pane initially
-            # runs a gate which waits for the pipe consumer's readiness file.
+
             instance = None
+            marker = None
+            pane_argv = argv
             if log is not None:
                 instance = new_instance(log, name)
-                argv = [sys.executable, "-m", "ssh_hub_manager.session_log",
-                        "gate", str(instance), "--", *argv]
-            command = "exec " + shlex.join(argv)
+                gate_argv = [
+                    sys.executable, "-m", "ssh_hub_manager.session_log",
+                    "gate", str(instance), "--", *argv,
+                ]
+                pane_argv, marker = self._bootstrap_argv(instance, gate_argv)
+
+            command = "exec " + shlex.join(pane_argv)
             args = ["new-session", "-d", "-s", name, "-x", "80", "-y", "24"]
             if instance is not None:
                 args.extend(["-P", "-F", "#{pane_id}"])
-            output = self._control([*args, command])
-            if instance is not None:
+
+            if instance is None:
+                self._control([*args, command])
+                return True
+
+            try:
+                # The pane initially runs a stable shell bootstrap. It cannot
+                # disappear while the Hub attaches the logger to the pane.
+                output = self._control([*args, command])
+                pane = (output or "").strip()
+                if not re.fullmatch(r"%\d+", pane):
+                    raise BackendError("tmux did not return a valid pane ID")
+
+                self._control(["set-option", "-t", "=" + name,
+                               "@ssh-hub-log-instance", instance.name])
+
+                settings = log.settings
+                logger = shlex.join([
+                    sys.executable, "-m", "ssh_hub_manager.session_log",
+                    "record", str(instance), str(settings.max_size_mib),
+                    str(settings.rotate_seconds), str(settings.retention_days),
+                ])
+                # pipe-pane expands tmux formats; escape literal #.
+                self._control(["pipe-pane", "-O", "-t", pane, logger.replace("#", "##")])
+
+                # Do not start the outbound SSH process until the recorder
+                # has opened its files and atomically published readiness.
+                deadline = time.monotonic() + self.logger_ready_timeout
+                while not (instance / "ready").is_file():
+                    if self.health(name) is None:
+                        raise BackendError(
+                            "tmux bootstrap pane exited before terminal logger became ready"
+                        )
+                    if time.monotonic() >= deadline:
+                        raise BackendError("terminal logger readiness timeout")
+                    time.sleep(0.05)
+
+                status_file = instance / "status"
+                status = status_file.read_text(encoding="utf-8").strip() if status_file.is_file() else ""
+                if status != "recording":
+                    raise BackendError(
+                        f"terminal logger did not enter recording state: {status or 'unknown'}"
+                    )
+
+                # Only now may the pane replace its bootstrap shell with the
+                # gate and, after the ready check, the downstream SSH client.
+                self._release_bootstrap(marker)
+            except Exception as exc:
                 try:
-                    pane = (output or "").strip()
-                    if not re.fullmatch(r"%\d+", pane):
-                        raise BackendError("tmux did not return a valid pane ID")
-                    self._control(["set-option", "-t", "=" + name,
-                                   "@ssh-hub-log-instance", instance.name])
-                    settings = log.settings
-                    logger = shlex.join([sys.executable, "-m", "ssh_hub_manager.session_log",
-                                         "record", str(instance), str(settings.max_size_mib),
-                                         str(settings.rotate_seconds), str(settings.retention_days)])
-                    # pipe-pane expands tmux formats; escape literal #.
-                    self._control(["pipe-pane", "-O", "-t", pane, logger.replace("#", "##")])
-                    # Check readiness before reporting a successful create.
-                    # The gate independently times out without starting SSH.
-                    import time
-                    deadline = time.monotonic() + 10
-                    while not (instance / "ready").is_file():
-                        if time.monotonic() >= deadline:
-                            raise BackendError("terminal logger readiness timeout")
-                        time.sleep(0.05)
-                except Exception:
-                    try:
-                        self._control(["kill-session", "-t", "=" + name])
-                    except BackendError:
-                        pass
-                    raise
+                    self._control(["kill-session", "-t", "=" + name])
+                except BackendError:
+                    pass
+                try:
+                    mark_startup_failed(instance, f"{type(exc).__name__}: {exc}")
+                except (OSError, LogError):
+                    pass
+                raise
             return True
 
     def archive(self, name: str, log: LogSpec, *, clear_history: bool = True,

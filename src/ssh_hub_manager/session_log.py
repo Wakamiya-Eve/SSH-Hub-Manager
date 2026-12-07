@@ -99,6 +99,17 @@ def _status(directory: Path, value: str):
     os.replace(temp, directory / "status")
 
 
+def mark_startup_failed(directory: Path, detail: str):
+    """Record a failed pre-recorder startup without overwriting a live logger."""
+    _private_dir(directory, create=False)
+    with _lock(directory):
+        # Once ready exists, the recorder owns status and will close on EOF.
+        if (directory / "ready").exists():
+            return
+        message = " ".join(str(detail).split())[:240] or "startup failed"
+        _status(directory, "failed: " + message)
+
+
 class TextFilter:
     """Best-effort plain transcript, not terminal emulation.
 
