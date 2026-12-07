@@ -1,7 +1,9 @@
 """SH-06 tests: byte preservation, rotation, lifecycle, and private storage."""
 
 import os
+import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -130,6 +132,7 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
     calls = []
     session = False
     instance = None
+
     def fake(argv, **kwargs):
         nonlocal session, instance
         args = argv[5:]
@@ -145,6 +148,7 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
             assert "ssh_hub_manager.session_log gate" in args[-1]
             out = "%7\n"
         elif op == "set-option":
+            assert args[1:3] == ["-t", "%7"]
             instance = spec.root / "lab" / args[-1]
         elif op == "pipe-pane":
             assert args[1:4] == ["-O", "-t", "%7"]
@@ -152,16 +156,22 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
             (instance / "status").chmod(0o600)
             (instance / "ready").write_text("ok\n")
         elif op == "show-options":
+            assert args[1:3] == ["-t", "%7"]
             out = instance.name + "\n"
         elif op == "display-message":
             out = "%7\n"
         return subprocess.CompletedProcess(argv, 0, out, "")
+
     backend = TmuxBackend(tmp_path / "state", which=lambda _: "tmux", run=fake)
     assert backend.ensure_session("lab", lambda: ["ssh", "user@host"], log=spec)
     new_command = next(args[-1] for args in calls if args[0] == "new-session")
-    assert 'while [ ! -e "$marker" ]' in new_command
-    assert 'exec "$@"' in new_command
-    assert (instance / "launch").is_file()
+    set_command = next(args for args in calls if args[0] == "set-option")
+    assert "ssh_hub_manager.session_log gate" in new_command
+    assert set_command[1:3] == ["-t", "%7"]
+    assert not (instance / "launch").exists()
+    operations = [args[0] for args in calls]
+    assert operations.index("new-session") < operations.index("set-option")
+    assert operations.index("set-option") < operations.index("pipe-pane")
     assert not backend.ensure_session("lab", lambda: pytest.fail("must not relaunch"), log=spec)
     write_chunk(instance, b"recorded", spec.settings)
     paths = backend.archive("lab", spec)
@@ -172,7 +182,6 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
     write_chunk(instance, b"more", spec.settings)
     backend.archive("lab", spec, clear_history=False)
     assert sum(a[0] == "clear-history" for a in calls) == 1
-
 
 def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
     calls = []
@@ -191,13 +200,17 @@ def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
             out = "lab\t0\n"
         elif op == "new-session":
             session = True
+            assert "ssh_hub_manager.session_log gate" in args[-1]
             out = "%8\n"
         elif op == "set-option":
+            assert args[1:3] == ["-t", "%8"]
             instance = spec.root / "lab" / args[-1]
         elif op == "pipe-pane":
             # Simulate a recorder process that fails before publishing ready.
             assert instance is not None
-            assert not (instance / "launch").exists()
+            assert not (instance / "ready").exists()
+        elif op == "respawn-pane":
+            pytest.fail("SSH gate must not start before recorder readiness")
         elif op == "kill-session":
             session = False
         return subprocess.CompletedProcess(argv, 0, out, "")
@@ -212,6 +225,71 @@ def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
     assert not session
     assert instance is not None
     assert dict(log_status(spec, "lab"))[instance.name].startswith("failed:")
-    assert not (instance / "launch").exists()
+    assert not (instance / "ready").exists()
     operations = [args[0] for args in calls]
     assert operations.index("pipe-pane") < operations.index("kill-session")
+    assert "respawn-pane" not in operations
+
+
+@pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux executable is required")
+def test_live_tmux_logged_gate_startup_and_pipe_capture(tmp_path, monkeypatch):
+    source_root = Path(__file__).resolve().parents[1] / "src"
+    existing_pythonpath = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(part for part in (str(source_root), existing_pythonpath) if part),
+    )
+    spec = LogSpec(
+        tmp_path / "logs",
+        LogSettings(max_size_mib=1, rotate_seconds=60, retention_days=1),
+    )
+    backend = TmuxBackend(
+        tmp_path / "state",
+        logger_ready_timeout=5,
+    )
+    name = "live-gate-probe"
+    marker = "SSH_HUB_GATE_PIPE_CAPTURE"
+    instance = None
+    try:
+        assert backend.ensure_session(
+            name,
+            lambda: [
+                sys.executable,
+                "-c",
+                f"import time; print({marker!r}, flush=True); time.sleep(15)",
+            ],
+            log=spec,
+        )
+        assert backend.health(name) is not None
+        instance_dirs = sorted((spec.root / name).iterdir())
+        instance = instance_dirs[-1]
+
+        deadline = time.monotonic() + 5
+        active = instance / "active.raw"
+        while time.monotonic() < deadline:
+            if active.exists() and marker.encode() in active.read_bytes():
+                break
+            time.sleep(0.05)
+        assert active.exists()
+        assert marker.encode() in active.read_bytes(), (
+            "pane output was not captured after the gate execed the test process"
+        )
+        assert dict(log_status(spec, name))[instance.name] == "recording"
+
+        backend.terminate(name)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if dict(log_status(spec, name)).get(instance.name) == "closed":
+                break
+            time.sleep(0.05)
+        assert dict(log_status(spec, name))[instance.name] == "closed"
+    finally:
+        try:
+            if backend.health(name) is not None:
+                backend.terminate(name)
+        except BackendError:
+            pass
+        try:
+            backend._control(["kill-server"])
+        except BackendError:
+            pass
