@@ -1,0 +1,71 @@
+# Example only. Copy to a private local config and replace all placeholders.
+# Do not commit private keys, known_hosts, real addresses, or credentials.
+
+[hub]
+listen_host = "127.0.0.1"
+state_dir = "~/.local/state/ssh-hub-manager"
+log_dir = "~/.local/state/ssh-hub-manager/logs"
+
+[client_auth]
+# Phase one: public-key authentication at the Hub boundary.
+authorized_keys_file = "~/.config/ssh-hub-manager/authorized_keys"
+
+[session_backend]
+# Backend is selected by configuration, not hard-coded in target definitions.
+type = "tmux"
+command = "tmux"
+
+[credentials]
+# Phase one implementation.
+provider = "hub_local"
+known_hosts_file = "~/.ssh/known_hosts"
+strict_host_key_checking = true
+
+[targets.n2830]
+host = "REPLACE_WITH_HOST_OR_IP"
+port = 22
+user = "REPLACE_WITH_USER"
+identity_file = "~/.ssh/ssh-hub-manager/n2830"
+credential_provider = "hub_local"
+
+[targets.qwrt]
+host = "REPLACE_WITH_HOST_OR_IP"
+port = 22
+user = "REPLACE_WITH_USER"
+identity_file = "~/.ssh/ssh-hub-manager/qwrt"
+credential_provider = "hub_local"
+
+[targets.gpu13]
+host = "REPLACE_WITH_HOST_OR_IP"
+port = 22
+user = "REPLACE_WITH_USER"
+identity_file = "~/.ssh/ssh-hub-manager/gpu13"
+credential_provider = "hub_local"
+
+[targets.gpu14]
+host = "REPLACE_WITH_HOST_OR_IP"
+port = 22
+user = "REPLACE_WITH_USER"
+identity_file = "~/.ssh/ssh-hub-manager/gpu14"
+credential_provider = "hub_local"
+
+[sessions.n2830-default]
+target = "n2830"
+backend = "tmux"
+init_profile = "none"
+logging = true
+
+[sessions.n2830-workspace]
+target = "n2830"
+backend = "tmux"
+init_profile = "n2830-workspace"
+logging = true
+
+[init_profiles.n2830-workspace]
+cwd = "~/workspace"
+commands = []
+environment = {}
+
+# Future extension point; not active in phase one:
+# [credentials.providers.windows_agent]
+# type = "forwarded_agent"

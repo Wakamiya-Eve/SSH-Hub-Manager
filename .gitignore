@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+*.log
+*.raw
+*.pem
+*.key
+known_hosts
+authorized_keys
+config/ssh-hub.toml
+state/
+dist/
+build/

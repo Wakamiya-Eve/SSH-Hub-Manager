@@ -1,0 +1,126 @@
+# Development Plan
+
+## Product objective
+
+Build a small, maintainable SSH gateway that runs on one always-on Linux host and provides persistent outbound SSH shell sessions plus target-native SFTP access to Windows SSH clients.
+
+The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any specific GPU server. Those machines are only the first integration fixtures.
+
+## Architecture decisions
+
+1. **Terminate SSH at the Hub.** The client connects to a target-specific SSH listener on the Hub. The Hub has its own host key and client-authentication policy, then opens a separate SSH connection to the target. This is an SSH application-layer gateway, not TCP passthrough.
+2. **Dispatch by SSH channel request.** Interactive shell/PTY requests attach to a persistent Hub-side session. An SFTP subsystem request starts a separate downstream `ssh -T -s target sftp` process and relays its stdin/stdout/stderr as an SSH subsystem channel.
+3. **Keep shell and SFTP lifecycles independent.** The persistent shell survives Windows disconnects. SFTP is created on demand and may close without affecting the shell.
+4. **Use Hub-local credentials in phase one.** Target private keys remain on the Hub with strict file permissions. Target host keys are verified using a managed known_hosts file; do not disable host-key checking.
+5. **Reserve a credential-provider interface.** A future Windows Agent Forwarding provider can supply signing operations for outbound SSH without storing target private keys on the Hub. It must not be required for phase one.
+6. **Abstract persistence backend selection.** tmux is the first backend. Select it through configuration and a small backend interface. Other operating-system families may use another supported tool or backend adapter.
+7. **Prefer small components.** Python standard library, OpenSSH, tmux, and systemd are sufficient for the first releases. No database, web UI, message broker, or container platform is planned.
+
+## Milestones
+
+### SH-00 — Repository bootstrap (this commit series)
+- Add project overview, architecture, plan, configuration examples, source package skeleton, scripts, service example, and tests layout.
+- No production gateway implementation is claimed.
+
+### SH-01 — Runtime and configuration foundation
+- Detect Linux platform and required executables.
+- Load and validate YAML-free or optional-YAML configuration (prefer TOML from Python standard library initially).
+- Define target, listener, credential-provider, session-backend, initialization-profile, and logging settings.
+- Add safe config validation and redacted diagnostics.
+
+**Acceptance:** a config-check command validates generic target definitions without requiring the example machines.
+
+### SH-02 — Hub-local target credentials and host verification
+- Define target aliases using OpenSSH config or explicit structured options.
+- Support Hub-local private key paths and per-target known_hosts policy.
+- Add key-permission checks and connection preflight.
+- Do not copy Windows private keys automatically; operators explicitly provision Hub-specific keys.
+
+**Acceptance:** Hub can authenticate to N2830, QWRT (where SSH is supported), GPU-13, and GPU-14 using only credentials installed on the Hub. Failed host-key verification is a hard failure.
+
+### SH-03 — Persistence backend abstraction
+- Define a minimal interface: create/attach, list, detach, terminate, health.
+- Implement tmux backend first.
+- Make backend selection a config value; keep tmux-specific commands inside its adapter.
+- Define behavior when the backend executable is missing.
+
+**Acceptance:** a test session survives client detach and can be reattached from another client.
+
+### SH-04 — Persistent shell path
+- Implement target-specific SSH listeners and authenticated client entry.
+- Route PTY + shell requests to the selected persistent session.
+- Provide optional per-session initialization: working directory, environment variables, and commands.
+- Initialization runs only when creating a new session; reattach does not re-run it.
+- Avoid unsafe shell-string interpolation; validate profile inputs and quote arguments.
+
+**Acceptance:** disconnecting the Windows client does not terminate the Hub-owned outbound SSH shell; reattach restores the same remote process and environment.
+
+### SH-05 — SFTP subsystem relay (critical MobaXterm requirement)
+- Detect SFTP subsystem requests separately from interactive shell requests.
+- Start a non-PTY downstream SFTP subsystem for the same target.
+- Relay the SFTP byte stream without writing banners, logs, or diagnostic text into protocol stdout.
+- Preserve target filesystem paths, ownership, permissions, and normal SFTP operations.
+- Keep SFTP independent from tmux and persistent shell state.
+- Verify behavior with MobaXterm's left-side SFTP browser, including listing, upload, download, rename, delete, and reconnect.
+- Do not replace this requirement with browsing the Hub filesystem or an SSHFS-only workaround.
+
+**Acceptance:** one MobaXterm session connects to the Hub's target-specific endpoint; its terminal attaches to the persistent target shell while its SFTP browser operates on the real target filesystem.
+
+### SH-06 — Logging and lifecycle
+- Record shell output continuously to per-session files with restrictive permissions.
+- Support explicit archive/rotate and optional clear-history operations without restarting the shell or re-running initialization.
+- Separate raw terminal stream from human-readable exports.
+- Never log SFTP protocol payloads or private key material.
+- Archive on normal shell exit and detected connection failure; use continuous writes so a Hub crash does not lose the entire session transcript.
+- Add size-based/time-based rotation and configurable retention.
+
+**Acceptance:** archive-and-clear does not change the remote shell PID, cwd, environment, or active command.
+
+### SH-07 — Service deployment and operational CLI
+- Provide a systemd unit example and setup/check scripts.
+- Add CLI operations for config check, target preflight, open/attach, list/status, archive, and close.
+- Bind listeners to an explicitly configured trusted interface by default.
+- Document firewall and client known_hosts setup.
+
+**Acceptance:** a clean Linux host can install and start the Hub from documented steps.
+
+### SH-08 — Windows Agent Forwarding extension
+- Implement a credential-provider contract without changing gateway routing or session-backend APIs.
+- Support forwarded agent sockets only while available; expose clear unavailable/expired state.
+- Refresh the socket reference on each new client login and allow an explicit refresh inside existing sessions.
+- Do not promise new authentication after Windows disconnects; already established downstream SSH sessions may continue.
+
+**Acceptance:** local-key and forwarded-agent modes coexist, and local-key mode remains fully functional without Windows online.
+
+### SH-09 — Reliability and long-duration validation
+- Test network loss, target reboot, Hub reboot, listener restart, client sleep/resume, and SFTP reconnect.
+- Measure memory, file descriptors, process count, log growth, and tmux history after 1 day and 30 days.
+- Use bounded retries with backoff; never replay the last user command automatically.
+- Document recovery boundaries.
+
+**Acceptance:** no unbounded log/history growth; expected reconnect behavior is documented and verified.
+
+## Initial integration matrix
+
+| Target | Role | First-phase purpose |
+|---|---|---|
+| N2830 | Linux node | Primary shell, profile, SFTP test |
+| QWRT | OpenWrt router | LAN/router integration experiment |
+| GPU-13 | Remote Linux/GPU | Remote network and credentials |
+| GPU-14 | Remote Linux/GPU | Remote network and SFTP validation |
+
+The target list is test data only. Production configuration is operator-owned and must not embed these hosts.
+
+## Out of scope for initial releases
+
+- Web dashboard or REST API
+- Multi-user enterprise authorization and account provisioning
+- Public-Internet exposure or Internet-facing bastion service
+- Arbitrary SSH command replay after failure
+- Database-backed inventory
+- Cross-platform Hub support outside Linux
+- Guaranteeing survival of a downstream shell across Hub reboot or target reboot
+
+## Delivery principle
+
+Implement one milestone at a time, with small commits and executable acceptance checks. Keep protocol gateway correctness (especially SFTP subsystem relay) separate from convenience features such as status UI or advanced automation.
