@@ -231,7 +231,13 @@ def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux executable is required")
-def test_live_tmux_logged_startup_and_pipe_survive_respawn(tmp_path):
+def test_live_tmux_logged_startup_and_pipe_survive_respawn(tmp_path, monkeypatch):
+    source_root = Path(__file__).resolve().parents[1] / "src"
+    existing_pythonpath = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(part for part in (str(source_root), existing_pythonpath) if part),
+    )
     spec = LogSpec(
         tmp_path / "logs",
         LogSettings(max_size_mib=1, rotate_seconds=60, retention_days=1),
