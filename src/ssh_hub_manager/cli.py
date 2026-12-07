@@ -15,6 +15,7 @@ from .preflight import preflight_targets
 from .backends import BackendError, create_backend
 from .gateway.shell import GatewayError, dispatch_shell, open_session
 from .gateway.listener import render_listener_config
+from .gateway.dispatch import dispatch_request
 
 
 def _default_config() -> Path:
@@ -39,7 +40,8 @@ def _parser() -> argparse.ArgumentParser:
         ("session-open", "create or attach a configured session locally"),
         ("session-detach", "detach all clients from a managed session"),
         ("session-close", "terminate a managed session"),
-        ("gateway-shell", "internal sshd forced-command entrypoint"),
+        ("gateway-shell", "legacy shell-only entrypoint"),
+        ("gateway-dispatch", "internal sshd shell/SFTP entrypoint"),
     ):
         subparsers.add_parser(command, help=help_text).add_argument("session")
     subparsers.add_parser("session-list", help="list managed tmux sessions")
@@ -95,12 +97,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{target.name:20} {status:8} {endpoint}")
         return 0
 
-    if args.command in {"session-open", "session-detach", "session-close", "session-list", "gateway-shell", "gateway-config"}:
+    if args.command in {"session-open", "session-detach", "session-close", "session-list", "gateway-shell", "gateway-dispatch", "gateway-config"}:
         try:
             if args.command == "gateway-config":
                 print(render_listener_config(config, args.session, user=args.user,
                                              host_key=args.host_key), end="")
                 return 0
+            if args.command == "gateway-dispatch":
+                return dispatch_request(config, args.session)
             if args.command == "gateway-shell":
                 return dispatch_shell(config, args.session)
             if args.command == "session-open":

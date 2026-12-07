@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 through SH-04 code is implemented; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway is implemented; SFTP relay is not implemented yet.
+> Status: SH-00 through SH-05 code is implemented; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway and SFTP relay code are implemented; real client acceptance is pending.
 
 ## SH-01 capabilities
 
@@ -16,7 +16,7 @@ A small, script-oriented SSH workspace gateway for keeping outbound SSH shell se
 ## SH-02 outbound SSH foundation
 
 - Target aliases resolve exclusively through structured TOML configuration; no implicit ~/.ssh/config or ProxyJump behavior.
-- `transport.build_target_command(config, target_name, mode=...)` shares the same trust and credential policy across preflight, shell and SFTP command construction. Shell process lifecycle is implemented in SH-03/04; SFTP relay remains SH-05.
+- `transport.build_target_command(config, target_name, mode=...)` shares the same trust and credential policy across preflight, shell and SFTP command construction. Shell process lifecycle is implemented in SH-03/04; SFTP relay in SH-05.
 - Host-key verification is mandatory, with global or per-target known_hosts files. No automatic acceptance or update of unknown keys.
 - The local key must be a readable regular file owned by the runtime account with no group/other permissions. known_hosts must be readable, owned by root or the runtime account and not group/other writable.
 - Only unattended key authentication is supported in phase one. Encrypted keys that need a passphrase will fail in BatchMode; no fallback to passwords or a forwarded agent.
@@ -38,7 +38,11 @@ ssh-hub session-detach n2830-default
 ssh-hub session-close n2830-default
 ```
 
-See [docs/SHELL_GATEWAY.md](docs/SHELL_GATEWAY.md) for manual listener setup, initialization profiles, security boundaries and deferred acceptance. SH-05 will add native SFTP to the same logical endpoint; do not use this intermediate shell-only milestone as a complete MobaXterm replacement.
+See [docs/SHELL_GATEWAY.md](docs/SHELL_GATEWAY.md) for manual listener setup, initialization profiles, security boundaries and deferred acceptance. SH-05 adds native SFTP to the same logical endpoint; MobaXterm acceptance remains pending.
+
+## SH-05 SFTP relay
+
+Regenerate and restart each SH-04 listener to enable the native SFTP subsystem. Shell and SFTP share a configured endpoint and target, but use independent outbound SSH processes. SFTP does not enter tmux and is not recorded in terminal logs. See [docs/SFTP_GATEWAY.md](docs/SFTP_GATEWAY.md) for protocol boundaries and deferred acceptance.
 
 ## Quick start
 
@@ -90,7 +94,7 @@ See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) and [docs/ARCHITECTURE.
 - The public example config contains aliases only; it does not publish real private-network addresses, usernames, key paths, or credentials.
 - Hub-local keys are the only implemented outbound credential mode. Each enabled `hub_local` target requires an explicit `identity_file`; the provider disables ambient SSH-agent use so it cannot accidentally consume a forwarded Windows agent. `forwarded_agent` is recognized as a reserved configuration type and reports as unsupported until SH-08.
 - Host-key checking is mandatory; setting strict_host_key_checking=false is rejected. Unknown or changed target keys must be verified and added by the operator.
-- No database or dashboard is implemented. SH-04 provides a dedicated native sshd shell gateway; SFTP and SSH exec requests fail closed.
+- No database or dashboard is implemented. SH-04 provides a dedicated native sshd shell gateway; SFTP is routed separately; arbitrary SSH exec requests fail closed.
 - SFTP subsystem forwarding remains a mandatory core milestone, not replaced by browsing the Hub filesystem.
 
 ## License

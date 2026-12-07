@@ -93,7 +93,7 @@ def test_disabled_and_unknown_session_fail(configured):
         open_session(disabled, "test-default")
 
 
-def test_listener_is_fixed_key_only_and_has_no_sftp(configured):
+def test_listener_is_fixed_key_only_and_has_sftp_marker(configured):
     config = _listener_config(configured)
     output = render_listener_config(config, "test-default", user="hubuser",
                                     host_key=Path("/etc/ssh/ssh_host_ed25519_key"),
@@ -103,10 +103,10 @@ def test_listener_is_fixed_key_only_and_has_no_sftp(configured):
         "PermitRootLogin no", "AuthenticationMethods publickey",
         "PasswordAuthentication no", "DisableForwarding yes",
         "PermitUserRC no", "PermitTTY yes",
-        f"ForceCommand /opt/hub/.venv/bin/python -m ssh_hub_manager --config {config.source_path} gateway-shell test-default",
+        f"ForceCommand /opt/hub/.venv/bin/python -m ssh_hub_manager --config {config.source_path} gateway-dispatch test-default",
     ):
         assert line in output.splitlines()
-    assert not any(line.startswith("Subsystem ") for line in output.splitlines())
+    assert "Subsystem sftp /bin/false ssh-hub-sftp-v1" in output.splitlines()
 
 
 def test_listener_rejects_root_wildcard_and_unsafe_paths(configured):

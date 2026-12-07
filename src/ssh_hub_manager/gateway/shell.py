@@ -48,13 +48,13 @@ def dispatch_shell(config: HubConfig, name: str, *,
                    backend_factory=create_backend) -> int:
     """Entrypoint for a fixed sshd ForceCommand.
 
-    SH-04 only permits a real interactive shell/PTY request. Exec and subsystem
-    requests are rejected, never executed locally. SH-05 adds SFTP dispatch.
+    Only permits a real interactive shell/PTY request. The outer dispatcher
+    handles SFTP separately; arbitrary exec is never executed locally.
     """
     env = os.environ if environ is None else environ
     terminal = (sys.stdin.isatty() and sys.stdout.isatty()) if is_terminal is None else is_terminal
     if "SSH_ORIGINAL_COMMAND" in env:
-        raise GatewayError("SSH exec/subsystem requests are not supported in SH-04")
+        raise GatewayError("SSH exec/subsystem requests are not supported by the shell handler")
     if not env.get("SSH_TTY") or not terminal:
         raise GatewayError("an SSH PTY is required for a persistent shell")
     return open_session(config, name, backend_factory=backend_factory)

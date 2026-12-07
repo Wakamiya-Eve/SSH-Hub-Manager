@@ -67,7 +67,7 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 
 **Acceptance:** pytest execution, actual sshd/PTY login, disconnect and reattach with unchanged remote PID/cwd/environment are deferred to SH-09.
 
-### SH-05 — SFTP subsystem relay (critical MobaXterm requirement)
+### SH-05 — SFTP subsystem relay (critical MobaXterm requirement) — code implemented, acceptance pending
 - Detect SFTP subsystem requests separately from interactive shell requests.
 - Start a non-PTY downstream SFTP subsystem for the same target.
 - Relay the SFTP byte stream without writing banners, logs, or diagnostic text into protocol stdout.
@@ -76,7 +76,9 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 - Verify behavior with MobaXterm's left-side SFTP browser, including listing, upload, download, rename, delete, and reconnect.
 - Do not replace this requirement with browsing the Hub filesystem or an SSHFS-only workaround.
 
-**Acceptance:** one MobaXterm session connects to the Hub's target-specific endpoint; its terminal attaches to the persistent target shell while its SFTP browser operates on the real target filesystem.
+- Native sshd uses a fixed subsystem command marker and ForceCommand dispatcher; only the exact marker on a non-PTY channel is accepted. Replace the gateway process with downstream OpenSSH, inheriting binary descriptors directly. No tmux or transcript logger involved.
+
+**Acceptance (SH-09):** one MobaXterm session connects to the Hub's target-specific endpoint; its terminal attaches to the persistent target shell while its SFTP browser operates on the real target filesystem. Validate actual sshd subsystem behavior and all file operations; QWRT must provide a real SFTP subsystem.
 
 ### SH-06 — Logging and lifecycle
 - Record shell output continuously to per-session files with restrictive permissions.

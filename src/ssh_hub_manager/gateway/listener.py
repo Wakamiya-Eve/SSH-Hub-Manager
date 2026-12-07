@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..models import HubConfig
 from .shell import GatewayError, resolve_session
+from .sftp import SFTP_COMMAND
 
 
 def _safe_path(path: Path | str) -> str:
@@ -48,7 +49,7 @@ def render_listener_config(config: HubConfig, name: str, *, user: str,
     config_path = _safe_path(config.source_path)
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", name):
         raise GatewayError("invalid session name")
-    force = f"{python} -m ssh_hub_manager --config {config_path} gateway-shell {name}"
+    force = f"{python} -m ssh_hub_manager --config {config_path} gateway-dispatch {name}"
     return "\n".join([
         "# SSH Hub Manager: dedicated listener; install as a root-owned config.",
         f"Port {session.listen_port}",
@@ -75,6 +76,6 @@ def render_listener_config(config: HubConfig, name: str, *, user: str,
         "PrintLastLog no",
         "UsePAM no",
         f"ForceCommand {force}",
-        "# No Subsystem directive until SH-05: SFTP must fail closed.",
+        f"Subsystem sftp {SFTP_COMMAND}",
         "",
     ])
