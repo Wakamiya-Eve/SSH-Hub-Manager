@@ -1,6 +1,6 @@
 # SH-04 shell gateway (manual deployment reference)
 
-Status: code delivered; actual OpenSSH, tmux and Windows integration acceptance deferred to SH-09. This intermediate milestone is shell-only; SFTP and arbitrary SSH exec are deliberately rejected.
+Status: code delivered; actual OpenSSH, tmux and Windows integration acceptance deferred to SH-09. SH-05 adds SFTP to the same endpoint; arbitrary SSH exec remains rejected. See SFTP_GATEWAY.md.
 
 ## Setup boundary
 
@@ -73,8 +73,8 @@ ssh-hub session-detach n2830-workspace
 ssh-hub session-close n2830-workspace
 ~~~
 
-These commands operate on the isolated tmux socket only. The tmux client prefix and default root/prefix keybindings are disabled so the SSH frontend cannot invoke a Hub-local shell through tmux shortcuts. Use the local CLI for detach/close; normal Windows disconnect also detaches. The history buffer is bounded to 10000 lines; transcript logging/rotation is SH-06. An existing SH-03 tmux server without the new managed policy is refused for attachment; close its sessions locally before starting the updated gateway.
+These commands operate on the isolated tmux socket only. The tmux client prefix and default root/prefix keybindings are disabled so the SSH frontend cannot invoke a Hub-local shell through tmux shortcuts. Use the local CLI for detach/close; normal Windows disconnect also detaches. The history buffer is bounded to 10000 lines; SH-06 adds transcript logging/rotation (see LOGGING.md). An existing SH-03 tmux server without the new managed policy is refused for attachment; close its sessions locally before starting the updated gateway.
 
 ## Deferred acceptance
 
-Validate sshd -t and key-only authentication, client PTY resize and disconnect/reattach, remote shell PID/cwd/environment unchanged, explicit close and reconnect, multiple client behavior, and negative tests for exec, forwarding, non-PTY and SFTP until SH-05. Do not mark this complete for MobaXterm until its left-side SFTP browser passes SH-05/09 end-to-end acceptance.
+Validate sshd -t and key-only authentication, client PTY resize and disconnect/reattach, remote shell PID/cwd/environment unchanged, explicit close and reconnect, multiple client behavior, and negative tests for exec, forwarding, non-PTY and verify SFTP separately per SH-05. Do not mark this complete for MobaXterm until its left-side SFTP browser passes SH-09 end-to-end acceptance.

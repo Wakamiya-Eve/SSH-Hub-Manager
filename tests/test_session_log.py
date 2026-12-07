@@ -1,0 +1,169 @@
+"""SH-06 tests: byte preservation, rotation, lifecycle, and private storage."""
+
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from ssh_hub_manager.config import ConfigError, load_config
+from ssh_hub_manager.models import LogSettings
+from ssh_hub_manager.session_log import (
+    LogError, LogSpec, TextFilter, archive_session, log_status,
+    new_instance, prune, rotate_if_due, run_logger, write_chunk,
+)
+from ssh_hub_manager.backends.tmux import TmuxBackend
+
+
+@pytest.fixture
+def spec(tmp_path):
+    return LogSpec(tmp_path / "logs", LogSettings(max_size_mib=1, rotate_seconds=1, retention_days=1))
+
+
+def test_raw_bytes_and_plain_export(spec):
+    instance = new_instance(spec, "lab")
+    data = b"\x1b[31mhello\x1b[0m\r\n\x1b]0;title\x07world\n"
+    write_chunk(instance, data, spec.settings)
+    paths = archive_session(spec, "lab")
+    assert len(paths) == 1
+    assert paths[0].read_bytes() == data
+    assert paths[0].with_suffix(".txt").read_text() == "hello\nworld\n"
+    assert paths[0].stat().st_mode & 0o777 == 0o600
+    assert instance.stat().st_mode & 0o777 == 0o700
+    assert archive_session(spec, "lab") == ()
+    write_chunk(instance, b"new", spec.settings)
+    assert (instance / "active.raw").read_bytes() == b"new"
+    assert paths[0].read_bytes() == data
+
+
+def test_size_rotation_preserves_order(spec):
+    instance = new_instance(spec, "lab")
+    data = b"a" * (1024 * 1024) + b"tail"
+    write_chunk(instance, data, spec.settings)
+    assert (instance / "active.raw").read_bytes() == b"tail"
+    archive_session(spec, "lab")
+    files = sorted(instance.glob("*.raw"))
+    assert len(files) == 2
+    assert b"".join(p.read_bytes() for p in files) == data
+
+
+def test_time_rotation_and_retention(spec):
+    instance = new_instance(spec, "lab")
+    write_chunk(instance, b"old", spec.settings)
+    (instance / "active.started").write_text(str(time.time() - 5))
+    rotate_if_due(instance, spec.settings)
+    raw, = instance.glob("*.raw")
+    write_chunk(instance, b"active", spec.settings)
+    old = time.time() - 2 * 86400
+    os.utime(raw, (old, old))
+    prune(spec, "lab")
+    assert not raw.exists() and not raw.with_suffix(".txt").exists()
+    assert (instance / "active.raw").read_bytes() == b"active"
+
+
+def test_eof_archives_without_manual_action(spec):
+    instance = new_instance(spec, "lab")
+    read_fd, write_fd = os.pipe()
+    failures = []
+    def record():
+        try:
+            run_logger(instance, spec, fd=read_fd)
+        except Exception as exc:
+            failures.append(exc)
+        finally:
+            os.close(read_fd)
+    thread = threading.Thread(target=record, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 3
+        while not (instance / "ready").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (instance / "ready").exists()
+        os.write(write_fd, b"final output\r\n")
+    finally:
+        os.close(write_fd)
+        thread.join(5)
+    assert not thread.is_alive() and not failures
+    assert dict(log_status(spec, "lab"))[instance.name] == "closed"
+    assert b"".join(p.read_bytes() for p in instance.glob("*.raw")) == b"final output\r\n"
+
+
+def test_distinct_session_instances(spec):
+    a = new_instance(spec, "lab")
+    b = new_instance(spec, "lab")
+    write_chunk(a, b"first", spec.settings)
+    write_chunk(b, b"second", spec.settings)
+    assert a != b
+    assert {p.read_bytes() for p in archive_session(spec, "lab")} == {b"first", b"second"}
+
+
+def test_filter_handles_split_escape_and_utf8():
+    f = TextFilter()
+    assert f.feed(b"\x1b[3") == ""
+    assert f.feed(b"1m\xe4\xb8") == ""
+    assert f.feed(b"\xad\x1b[0m\n", final=True) == "中\n"
+
+
+def test_insecure_log_directory_and_invalid_name(spec):
+    spec.root.mkdir(mode=0o755)
+    with pytest.raises(LogError, match="private"):
+        new_instance(spec, "lab")
+    with pytest.raises(LogError, match="invalid"):
+        new_instance(spec, "../escape")
+
+
+def test_log_config_defaults_and_validation(configured):
+    path, config, _, _ = configured
+    assert config.log_settings == LogSettings()
+    raw = path.read_text()
+    path.write_text(raw + "\n[logging]\nmax_size_mib = 2\nrotate_seconds = 10\nretention_days = 3\n")
+    assert load_config(path).log_settings == LogSettings(2, 10, 3)
+    path.write_text(raw + "\n[logging]\nmax_size_mib = 0\n")
+    with pytest.raises(ConfigError, match="max_size_mib"):
+        load_config(path)
+
+
+def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
+    calls = []
+    session = False
+    instance = None
+    def fake(argv, **kwargs):
+        nonlocal session, instance
+        args = argv[5:]
+        calls.append(args)
+        op = args[0]
+        out = ""
+        if op == "list-sessions":
+            if not session:
+                return subprocess.CompletedProcess(argv, 1, "", "no server running on test")
+            out = "lab\t0\n"
+        elif op == "new-session":
+            session = True
+            assert "ssh_hub_manager.session_log gate" in args[-1]
+            out = "%7\n"
+        elif op == "set-option":
+            instance = spec.root / "lab" / args[-1]
+        elif op == "pipe-pane":
+            assert args[1:4] == ["-O", "-t", "%7"]
+            (instance / "status").write_text("recording\n")
+            (instance / "status").chmod(0o600)
+            (instance / "ready").write_text("ok\n")
+        elif op == "show-options":
+            out = instance.name + "\n"
+        elif op == "display-message":
+            out = "%7\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+    backend = TmuxBackend(tmp_path / "state", which=lambda _: "tmux", run=fake)
+    assert backend.ensure_session("lab", lambda: ["ssh", "user@host"], log=spec)
+    assert not backend.ensure_session("lab", lambda: pytest.fail("must not relaunch"), log=spec)
+    write_chunk(instance, b"recorded", spec.settings)
+    paths = backend.archive("lab", spec)
+    assert paths[0].read_bytes() == b"recorded"
+    assert ["clear-history", "-t", "%7"] in calls
+    assert not any(a[0] == "send-keys" for a in calls)
+    assert sum(a[0] == "new-session" for a in calls) == 1
+    write_chunk(instance, b"more", spec.settings)
+    backend.archive("lab", spec, clear_history=False)
+    assert sum(a[0] == "clear-history" for a in calls) == 1

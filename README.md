@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 through SH-05 code is implemented; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway and SFTP relay code are implemented; real client acceptance is pending.
+> Status: SH-00 through SH-06 code is implemented; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway and SFTP relay code are implemented; real client acceptance is pending.
 
 ## SH-01 capabilities
 
@@ -43,6 +43,10 @@ See [docs/SHELL_GATEWAY.md](docs/SHELL_GATEWAY.md) for manual listener setup, in
 ## SH-05 SFTP relay
 
 Regenerate and restart each SH-04 listener to enable the native SFTP subsystem. Shell and SFTP share a configured endpoint and target, but use independent outbound SSH processes. SFTP does not enter tmux and is not recorded in terminal logs. See [docs/SFTP_GATEWAY.md](docs/SFTP_GATEWAY.md) for protocol boundaries and deferred acceptance.
+
+## SH-06 terminal logging
+
+Managed shell sessions record terminal output when `logging = true`. The recorder starts before outbound SSH, archives raw bytes and best-effort text on rotation and EOF, and supports per-instance logs, size/time rotation and retention. Run `ssh-hub session-archive NAME` to archive and clear tmux scrollback, `--no-clear` to archive only, or `--clear-screen` to also send Ctrl-L at an idle shell. `ssh-hub session-log-status NAME` reports the recorder's last state. See [docs/LOGGING.md](docs/LOGGING.md). SFTP never enters the recorder.
 
 ## Quick start
 

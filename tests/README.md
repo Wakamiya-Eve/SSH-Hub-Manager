@@ -11,6 +11,8 @@ SH-02 adds parametrized unit tests in `test_transport.py` for shared SSH options
 
 SH-03/04 add mocked tmux lifecycle tests, fixed sshd listener rendering and validation, shell dispatch tests, and local Bash subprocess initialization tests. Actual sshd/tmux/remote integration and all pytest execution are deferred to SH-09.
 
+SH-05 adds SFTP dispatch, strict target selection and descriptor-handoff unit tests. SH-06 adds raw/text rotation, retention, recorder EOF, private permissions, per-instance isolation and mocked tmux archive tests. Full pytest and actual integration acceptance remain deferred to SH-09.
+
 Run from the repository root:
 
 ```bash

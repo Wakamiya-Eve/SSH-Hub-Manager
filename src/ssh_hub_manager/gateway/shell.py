@@ -10,6 +10,7 @@ from ..backends import BackendError, create_backend
 from ..models import HubConfig, Session
 from ..profiles import build_profile_command
 from ..transport import build_target_command
+from ..session_log import LogSpec
 
 
 class GatewayError(ValueError):
@@ -36,7 +37,8 @@ def open_session(config: HubConfig, name: str, *, backend_factory=create_backend
         return build_target_command(config, session.target, mode="shell",
                                     shell_command=build_profile_command(profile))
 
-    backend.ensure_session(session.name, launch)
+    log = LogSpec(config.hub.log_dir, config.log_settings) if session.logging else None
+    backend.ensure_session(session.name, launch, log=log)
     # If the target exits between ensure and attach, report the failure.
     # Do not loop/recreate/replay automatically.
     return backend.attach(session.name)

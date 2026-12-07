@@ -6,6 +6,11 @@ listen_host = "127.0.0.1"
 state_dir = "~/.local/state/ssh-hub-manager"
 log_dir = "~/.local/state/ssh-hub-manager/logs"
 
+[logging]
+max_size_mib = 50
+rotate_seconds = 86400
+retention_days = 30
+
 [client_auth]
 authorized_keys_file = "~/.config/ssh-hub-manager/authorized_keys"
 

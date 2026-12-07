@@ -21,7 +21,7 @@ class FakeBackend:
         self.sessions = {}
         self.attachments = []
 
-    def ensure_session(self, name, launch):
+    def ensure_session(self, name, launch, *, log=None):
         if name in self.sessions:
             return False
         self.sessions[name] = launch()

@@ -6,6 +6,8 @@ import fcntl
 import os
 import re
 import shutil
+import shlex
+import sys
 import stat
 import subprocess
 import tempfile
@@ -14,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from .base import BackendError, SessionState
+from ..session_log import LogSpec, archive_session, log_status, new_instance
 
 
 def validate_session_name(name: str) -> str:
@@ -122,7 +125,8 @@ class TmuxBackend:
         validate_session_name(name)
         return next((item for item in self.list_sessions() if item.name == name), None)
 
-    def ensure_session(self, name: str, launch: Callable[[], Sequence[str]]) -> bool:
+    def ensure_session(self, name: str, launch: Callable[[], Sequence[str]], *,
+                       log: LogSpec | None = None) -> bool:
         validate_session_name(name)
         with self._locked():
             if self.health(name) is not None:
@@ -130,13 +134,73 @@ class TmuxBackend:
             argv = list(launch())
             if not argv or any(not isinstance(arg, str) or "\x00" in arg for arg in argv):
                 raise BackendError("invalid launch argv")
-            # tmux parses semicolon command separators even in some argv forms.
-            # A single shell command, built exclusively from quoted argv, avoids
-            # tmux command injection and permits arbitrary spaces in arguments.
-            import shlex
+            # Start logging before SSH emits any output. The pane initially
+            # runs a gate which waits for the pipe consumer's readiness file.
+            instance = None
+            if log is not None:
+                instance = new_instance(log, name)
+                argv = [sys.executable, "-m", "ssh_hub_manager.session_log",
+                        "gate", str(instance), "--", *argv]
             command = "exec " + shlex.join(argv)
-            self._control(["new-session", "-d", "-s", name, "-x", "80", "-y", "24", command])
+            args = ["new-session", "-d", "-s", name, "-x", "80", "-y", "24"]
+            if instance is not None:
+                args.extend(["-P", "-F", "#{pane_id}"])
+            output = self._control([*args, command])
+            if instance is not None:
+                try:
+                    pane = (output or "").strip()
+                    if not re.fullmatch(r"%\d+", pane):
+                        raise BackendError("tmux did not return a valid pane ID")
+                    self._control(["set-option", "-t", "=" + name,
+                                   "@ssh-hub-log-instance", instance.name])
+                    settings = log.settings
+                    logger = shlex.join([sys.executable, "-m", "ssh_hub_manager.session_log",
+                                         "record", str(instance), str(settings.max_size_mib),
+                                         str(settings.rotate_seconds), str(settings.retention_days)])
+                    # pipe-pane expands tmux formats; escape literal #.
+                    self._control(["pipe-pane", "-O", "-t", pane, logger.replace("#", "##")])
+                    # Check readiness before reporting a successful create.
+                    # The gate independently times out without starting SSH.
+                    import time
+                    deadline = time.monotonic() + 10
+                    while not (instance / "ready").is_file():
+                        if time.monotonic() >= deadline:
+                            raise BackendError("terminal logger readiness timeout")
+                        time.sleep(0.05)
+                except Exception:
+                    try:
+                        self._control(["kill-session", "-t", "=" + name])
+                    except BackendError:
+                        pass
+                    raise
             return True
+
+    def archive(self, name: str, log: LogSpec, *, clear_history: bool = True,
+                clear_screen: bool = False) -> tuple[Path, ...]:
+        """Rotate persisted data; clear only the identified, recorded pane."""
+        validate_session_name(name)
+        if clear_screen and not clear_history:
+            raise BackendError("clear_screen requires clear_history")
+        with self._locked():
+            pane = None
+            if clear_history and self.health(name) is not None:
+                instance = (self._control(["show-options", "-t", "=" + name,
+                                           "-qv", "@ssh-hub-log-instance"]) or "").strip()
+                if not instance or dict(log_status(log, name)).get(instance) != "recording":
+                    raise BackendError("active session has no healthy logger; archive with --no-clear")
+                pane = (self._control(["display-message", "-p", "-t", "=" + name + ":",
+                                       "#{pane_id}"]) or "").strip()
+                if not re.fullmatch(r"%\d+", pane):
+                    raise BackendError("cannot identify recorded pane")
+            paths = archive_session(log, name)
+            if pane is not None:
+                # Do not target by session name after rotating: the remote
+                # pane might have exited. Never clear a replacement pane.
+                self._control(["clear-history", "-t", pane])
+                if clear_screen:
+                    # Explicit operator opt-in, only when the shell is idle.
+                    self._control(["send-keys", "-t", pane, "C-l"])
+            return paths
 
     def attach(self, name: str) -> int:
         validate_session_name(name)

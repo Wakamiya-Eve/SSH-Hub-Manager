@@ -16,6 +16,7 @@ from .backends import BackendError, create_backend
 from .gateway.shell import GatewayError, dispatch_shell, open_session
 from .gateway.listener import render_listener_config
 from .gateway.dispatch import dispatch_request
+from .session_log import LogError, LogSpec, log_status
 
 
 def _default_config() -> Path:
@@ -45,6 +46,12 @@ def _parser() -> argparse.ArgumentParser:
     ):
         subparsers.add_parser(command, help=help_text).add_argument("session")
     subparsers.add_parser("session-list", help="list managed tmux sessions")
+    archive = subparsers.add_parser("session-archive", help="rotate transcript and optionally clear terminal history")
+    archive.add_argument("session")
+    group = archive.add_mutually_exclusive_group()
+    group.add_argument("--no-clear", action="store_true", help="archive without clearing tmux history")
+    group.add_argument("--clear-screen", action="store_true", help="also send Ctrl-L; only use at an idle shell")
+    subparsers.add_parser("session-log-status", help="show recorded instance status").add_argument("session")
     listener = subparsers.add_parser("gateway-config", help="render dedicated sshd listener config")
     listener.add_argument("session")
     listener.add_argument("--user", required=True, help="non-root Hub runtime account")
@@ -97,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{target.name:20} {status:8} {endpoint}")
         return 0
 
-    if args.command in {"session-open", "session-detach", "session-close", "session-list", "gateway-shell", "gateway-dispatch", "gateway-config"}:
+    if args.command in {"session-open", "session-detach", "session-close", "session-list", "gateway-shell", "gateway-dispatch", "gateway-config", "session-archive", "session-log-status"}:
         try:
             if args.command == "gateway-config":
                 print(render_listener_config(config, args.session, user=args.user,
@@ -111,6 +118,20 @@ def main(argv: list[str] | None = None) -> int:
                 if not (sys.stdin.isatty() and sys.stdout.isatty()):
                     raise GatewayError("session-open requires a terminal")
                 return open_session(config, args.session)
+            if args.command in {"session-archive", "session-log-status"}:
+                if args.session not in config.sessions:
+                    raise GatewayError("unknown configured session")
+                spec = LogSpec(config.hub.log_dir, config.log_settings)
+                if args.command == "session-log-status":
+                    for instance, status in log_status(spec, args.session):
+                        print(f"{instance} {status}")
+                    return 0
+                backend = create_backend(config.session_backend, config.hub.state_dir)
+                for path in backend.archive(args.session, spec, clear_history=not args.no_clear,
+                                            clear_screen=args.clear_screen):
+                    print(path)
+                    print(path.with_suffix(".txt"))
+                return 0
             backend = create_backend(config.session_backend, config.hub.state_dir)
             if args.command == "session-list":
                 for state in backend.list_sessions():
@@ -120,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 backend.terminate(args.session)
             return 0
-        except (BackendError, GatewayError, ValueError, OSError) as exc:
+        except (BackendError, GatewayError, LogError, ValueError, OSError) as exc:
             print(f"[FAIL] {exc}", file=sys.stderr)
             return 1
 

@@ -69,6 +69,13 @@ class Session:
 
 
 @dataclass(frozen=True, slots=True)
+class LogSettings:
+    max_size_mib: int = 50
+    rotate_seconds: int = 86400
+    retention_days: int = 30
+
+
+@dataclass(frozen=True, slots=True)
 class HubConfig:
     source_path: Path
     hub: HubSettings
@@ -80,3 +87,4 @@ class HubConfig:
     targets: Mapping[str, Target]
     sessions: Mapping[str, Session]
     init_profiles: Mapping[str, InitProfile]
+    log_settings: LogSettings = field(default_factory=LogSettings)

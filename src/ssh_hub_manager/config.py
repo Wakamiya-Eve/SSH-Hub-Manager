@@ -14,6 +14,7 @@ from .models import (
     HubConfig,
     HubSettings,
     InitProfile,
+    LogSettings,
     Session,
     SessionBackendConfig,
     Target,
@@ -25,7 +26,7 @@ class ConfigError(ValueError):
 
 
 _TOP_LEVEL_KEYS = {
-    "hub", "client_auth", "session_backend", "credentials", "targets", "sessions", "init_profiles"
+    "hub", "client_auth", "session_backend", "credentials", "targets", "sessions", "init_profiles", "logging"
 }
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _USER_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*\$?$")
@@ -123,6 +124,14 @@ def load_config(path: str | Path) -> HubConfig:
         listen_host=_string(hub_raw, "listen_host", "hub", "127.0.0.1"),
         state_dir=_path(hub_raw.get("state_dir"), "hub.state_dir", base_dir, "~/.local/state/ssh-hub-manager"),
         log_dir=_path(hub_raw.get("log_dir"), "hub.log_dir", base_dir, "~/.local/state/ssh-hub-manager/logs"),
+    )
+
+    logging_raw = _table(raw.get("logging"), "logging")
+    _keys(logging_raw, {"max_size_mib", "rotate_seconds", "retention_days"}, "logging")
+    log_settings = LogSettings(
+        max_size_mib=_integer(logging_raw, "max_size_mib", "logging", 50, 1, 1024),
+        rotate_seconds=_integer(logging_raw, "rotate_seconds", "logging", 86400, 1, 604800),
+        retention_days=_integer(logging_raw, "retention_days", "logging", 30, 1, 3650),
     )
 
     auth_raw = _table(raw.get("client_auth"), "client_auth")
@@ -293,4 +302,5 @@ def load_config(path: str | Path) -> HubConfig:
         targets=targets,
         sessions=sessions,
         init_profiles=profiles,
+        log_settings=log_settings,
     )

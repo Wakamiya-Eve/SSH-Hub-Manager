@@ -80,7 +80,7 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 
 **Acceptance (SH-09):** one MobaXterm session connects to the Hub's target-specific endpoint; its terminal attaches to the persistent target shell while its SFTP browser operates on the real target filesystem. Validate actual sshd subsystem behavior and all file operations; QWRT must provide a real SFTP subsystem.
 
-### SH-06 — Logging and lifecycle
+### SH-06 — Logging and lifecycle — code implemented, acceptance pending
 - Record shell output continuously to per-session files with restrictive permissions.
 - Support explicit archive/rotate and optional clear-history operations without restarting the shell or re-running initialization.
 - Separate raw terminal stream from human-readable exports.
@@ -88,7 +88,9 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 - Archive on normal shell exit and detected connection failure; use continuous writes so a Hub crash does not lose the entire session transcript.
 - Add size-based/time-based rotation and configurable retention.
 
-**Acceptance:** archive-and-clear does not change the remote shell PID, cwd, environment, or active command.
+- Use a private per-instance tmux pipe-pane recorder, gated before outbound SSH starts. Rotate under a file lock with a fresh active file; save exact raw bytes and a best-effort UTF-8 text export. EOF archives; manual archive can recover crash leftovers. Clear history without injecting input by default; optional Ctrl-L requires an idle shell. No SFTP data is recorded.
+
+**Acceptance (SH-09):** verify archive-and-clear preserves remote PID/cwd/environment/active command, startup and EOF capture, simultaneous rotation, disk-full behavior, retention, and resource use. pytest execution is deferred.
 
 ### SH-07 — Service deployment and operational CLI
 - Provide a systemd unit example and setup/check scripts.
