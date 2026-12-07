@@ -33,13 +33,15 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 
 **Acceptance:** a generic configuration validates without embedding the example machines; preflight can test each enabled target from the Hub host. Real network acceptance must be run on the selected Hub node after its local config, keys, and known_hosts have been provisioned.
 
-### SH-02 — Hub-local target credentials and host verification
-- Refine target aliases using OpenSSH config or explicit structured options.
-- Support Hub-local private key paths and per-target known_hosts policy.
-- Add key-permission checks and connection preflight.
-- Do not copy Windows private keys automatically; operators explicitly provision Hub-specific keys.
+### SH-02 — Hub-local target credentials and host verification — code implemented, acceptance pending
+- Resolve target aliases through structured TOML host/user/port configuration, including IPv6 and non-default ports; do not implicitly consume external SSH config.
+- Require explicit Hub-local key files and validate regular-file type, owner, readability and permission bits. No automatic credential migration.
+- Require strict host-key verification and support global and per-target known_hosts files. Reject writable or missing trust files and disallow automatic host-key acceptance or update.
+- Centralize provider selection and SSH argv construction in transport.py for preflight, persistent shell and SFTP subsystem requests. Shell/SFTP lifecycle remains SH-03 through SH-05.
+- Keep forwarded_agent reserved for SH-08; no accidental agent fallback in Hub-local mode.
+- Preserve noninteractive preflight with bounded timeout and per-target result; add pytest coverage of shared command policy, configuration and failure paths.
 
-**Acceptance:** Hub can authenticate to N2830, QWRT (where SSH is supported), GPU-13, and GPU-14 using only credentials installed on the Hub. Failed host-key verification is a hard failure.
+**Acceptance:** pytest and live preflight on N2830, QWRT (where SSH is supported), GPU-13 and GPU-14 remain pending. Unknown or changed host keys must fail closed. No real credentials or target network information are committed.
 
 ### SH-03 — Persistence backend abstraction
 - Define a minimal interface: create/attach, list, detach, terminate, health.

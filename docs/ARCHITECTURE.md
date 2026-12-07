@@ -49,6 +49,7 @@ This separation is required for MobaXterm's SFTP browser to see the target's rea
 - Key files are readable only by the Hub service account.
 - OpenSSH known_hosts verification remains enabled.
 - Unknown or changed target host keys fail closed pending operator verification.
+- SH-02 centralizes downstream argv construction in `transport.build_target_command` for preflight, shell and SFTP; the configured provider supplies authentication options after validating its own credentials. Strict verification is mandatory, with per-target known_hosts overrides. External SSH config, ambient agents and implicit password fallback are disabled. This module constructs commands only; process management belongs to later milestones.
 
 ### Future Windows Agent provider
 

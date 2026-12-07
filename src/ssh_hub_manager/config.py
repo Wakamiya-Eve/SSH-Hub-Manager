@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import tomllib
 from pathlib import Path
@@ -75,14 +76,26 @@ def _path(value: Any, where: str, base_dir: Path, default: str | None = None) ->
         value = default
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{where} must be a non-empty path string")
-    expanded = Path(value).expanduser()
+    if "\x00" in value:
+        raise ConfigError(f"{where} must not contain NUL")
+    try:
+        expanded = Path(value).expanduser()
+    except RuntimeError as exc:
+        raise ConfigError(f"{where} cannot expand the home directory") from exc
     if not expanded.is_absolute():
         expanded = base_dir / expanded
     return expanded.resolve(strict=False)
 
 
 def _validate_host(host: str, where: str, enabled: bool) -> None:
-    if any(ch.isspace() for ch in host) or host.startswith("-"):
+    valid = bool(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", host))
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host)
+            valid = "%" not in host or bool(re.fullmatch(r"[A-Za-z0-9_.-]+", host.split("%", 1)[1]))
+        except ValueError:
+            valid = False
+    if not valid:
         raise ConfigError(f"{where}.host is not a valid SSH host value")
     if enabled and host.casefold() in _PLACEHOLDERS:
         raise ConfigError(f"{where}.host is still a placeholder; set enabled=false or configure a real host")
@@ -142,6 +155,8 @@ def load_config(path: str | Path) -> HubConfig:
     strict_host_key_checking = _boolean(
         credentials_raw, "strict_host_key_checking", "credentials", True
     )
+    if not strict_host_key_checking:
+        raise ConfigError("credentials.strict_host_key_checking must remain true")
     providers_raw = _table(credentials_raw.get("providers"), "credentials.providers")
     providers: dict[str, CredentialProviderConfig] = {}
     if not providers_raw:
@@ -191,6 +206,9 @@ def load_config(path: str | Path) -> HubConfig:
             raise ConfigError(f"{where}.identity_file is required for an enabled hub_local target")
         known_value = target_raw.get("known_hosts_file")
         target_known_hosts = None if known_value is None else _path(known_value, f"{where}.known_hosts_file", base_dir)
+        target_strict = _boolean(target_raw, "strict_host_key_checking", where, strict_host_key_checking)
+        if not target_strict:
+            raise ConfigError(f"{where}.strict_host_key_checking must remain true")
         targets[name] = Target(
             name=name,
             host=host,
@@ -200,9 +218,7 @@ def load_config(path: str | Path) -> HubConfig:
             credential_provider=provider_name,
             identity_file=identity_file,
             known_hosts_file=target_known_hosts,
-            strict_host_key_checking=_boolean(
-                target_raw, "strict_host_key_checking", where, strict_host_key_checking
-            ),
+            strict_host_key_checking=target_strict,
             connect_timeout=_integer(target_raw, "connect_timeout", where, 8, 1, 120),
         )
 

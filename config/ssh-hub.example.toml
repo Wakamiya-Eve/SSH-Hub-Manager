@@ -15,12 +15,13 @@ command = "tmux"
 
 [credentials]
 known_hosts_file = "~/.ssh/known_hosts"
+# Mandatory in SH-02 and later; false is rejected.
 strict_host_key_checking = true
 
 [credentials.providers.hub_local]
 type = "hub_local"
 
-# Reserved extension point. SH-01 recognizes this provider type in config,
+# Reserved extension point. Configuration recognizes this provider type,
 # but outbound Windows Agent Forwarding is not implemented until SH-08.
 [credentials.providers.windows_agent]
 type = "forwarded_agent"
@@ -33,6 +34,8 @@ user = "CHANGE_ME"
 credential_provider = "hub_local"
 identity_file = "~/.ssh/ssh-hub-manager/n2830"
 connect_timeout = 8
+# Optional override for this target:
+# known_hosts_file = "~/.ssh/ssh-hub-manager/n2830.known_hosts"
 
 [targets.qwrt]
 enabled = false

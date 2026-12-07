@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 bootstrap and SH-01 implementation are complete. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The SSH gateway, persistent shell path, and SFTP subsystem relay are not implemented yet.
+> Status: SH-00 through SH-02 code is implemented; SH-02 pytest execution and live integration acceptance remain pending. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The SSH gateway, persistent shell path, and SFTP subsystem relay are not implemented yet.
 
 ## SH-01 capabilities
 
@@ -12,6 +12,14 @@ A small, script-oriented SSH workspace gateway for keeping outbound SSH shell se
 - Linux, OpenSSH client, ssh-keygen, and configured persistence-backend checks.
 - Non-interactive SSH preflight with public-key authentication, strict host-key checking, timeouts, and no password prompts.
 - pytest unit tests for config parsing, environment checks, preflight command construction, and CLI behavior.
+
+## SH-02 outbound SSH foundation
+
+- Target aliases resolve exclusively through structured TOML configuration; no implicit ~/.ssh/config or ProxyJump behavior.
+- `transport.build_target_command(config, target_name, mode=...)` shares the same trust and credential policy across preflight, shell and SFTP command construction. Shell and SFTP process lifecycle/relay remain future milestones.
+- Host-key verification is mandatory, with global or per-target known_hosts files. No automatic acceptance or update of unknown keys.
+- The local key must be a readable regular file owned by the runtime account with no group/other permissions. known_hosts must be readable, owned by root or the runtime account and not group/other writable.
+- Only unattended key authentication is supported in phase one. Encrypted keys that need a passphrase will fail in BatchMode; no fallback to passwords or a forwarded agent.
 
 ## Quick start
 
@@ -37,6 +45,18 @@ ssh-hub --config ~/.config/ssh-hub-manager/config.toml preflight --target gpu13
 
 Preflight is non-interactive by design. It fails rather than prompting for passwords or accepting an unknown/changed host key. A successful result proves that the Hub can authenticate to the target and execute a harmless `true` command; it does not yet create a persistent session.
 
+## Provision credentials on the Hub
+
+Run as the actual account that will run the Hub. Prefer a dedicated Hub key authorized on each target, or explicitly install an existing authorized key. Never commit key files or real target configuration.
+
+```bash
+install -d -m 700 ~/.ssh/ssh-hub-manager
+ssh-keygen -t ed25519 -f ~/.ssh/ssh-hub-manager/n2830
+chmod 600 ~/.ssh/ssh-hub-manager/n2830
+```
+
+Authorize the public key on the target using an already trusted administrative connection. For unattended use, deliberately choose an appropriate dedicated key without an interactive passphrase, or defer encrypted-key support to a future credential provider. Verify each target's host key/fingerprint through a trusted independent channel before adding it to the chosen known_hosts file; for non-default ports use OpenSSH's `[host]:port` notation. Do not trust ssh-keyscan output alone. Set the file to mode 600 or 644, and use `known_hosts_file` under a target if it needs a different file. Keep key and trust files in operator-controlled directories.
+
 ## Development
 
 ```bash
@@ -50,8 +70,8 @@ See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) and [docs/ARCHITECTURE.
 
 - The public example config contains aliases only; it does not publish real private-network addresses, usernames, key paths, or credentials.
 - Hub-local keys are the only implemented outbound credential mode. Each enabled `hub_local` target requires an explicit `identity_file`; the provider disables ambient SSH-agent use so it cannot accidentally consume a forwarded Windows agent. `forwarded_agent` is recognized as a reserved configuration type and reports as unsupported until SH-08.
-- Host-key checking is enabled by default. Unknown or changed target keys must be verified and added by the operator.
-- No listener, database, dashboard, or SSH channel gateway is implemented in SH-01.
+- Host-key checking is mandatory; setting strict_host_key_checking=false is rejected. Unknown or changed target keys must be verified and added by the operator.
+- No listener, database, dashboard, or SSH channel gateway is implemented through SH-02.
 - SFTP subsystem forwarding remains a mandatory core milestone, not replaced by browsing the Hub filesystem.
 
 ## License

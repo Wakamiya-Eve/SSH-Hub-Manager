@@ -80,7 +80,7 @@ def test_preflight_marks_forwarded_agent_as_reserved(configured, tmp_path):
     config = load_config(path)
     result = preflight_target(config.targets["test"], config)
     assert result.status == "failed"
-    assert "not implemented in SH-01" in result.detail
+    assert "reserved for SH-08" in result.detail
 
 
 def test_preflight_unknown_target_alias_is_rejected(configured):

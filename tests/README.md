@@ -7,6 +7,8 @@ SH-01 unit tests cover:
 - Non-interactive SSH command construction, strict host-key policy, local key permissions, timeout/error handling, and the reserved Agent provider state.
 - CLI config-check, target listing, and preflight argument handling.
 
+SH-02 adds parametrized unit tests in `test_transport.py` for shared SSH options in three modes, named providers, known_hosts overrides, file permissions and ownership, strict host verification, IPv6, non-default ports, invalid hosts, reserved authentication and batch failure handling. These tests use temporary files and mocked processes; they do not establish real SSH sessions.
+
 Run from the repository root:
 
 ```bash
