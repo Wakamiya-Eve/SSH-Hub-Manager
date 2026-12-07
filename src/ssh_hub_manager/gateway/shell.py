@@ -30,7 +30,10 @@ def resolve_session(config: HubConfig, name: str) -> Session:
 
 def open_session(config: HubConfig, name: str, *, backend_factory=create_backend) -> int:
     session = resolve_session(config, name)
-    backend = backend_factory(config.session_backend, config.hub.state_dir)
+    if config.hub.require_backend_service:
+        backend = backend_factory(config.session_backend, config.hub.state_dir, require_running=True)
+    else:
+        backend = backend_factory(config.session_backend, config.hub.state_dir)
 
     def launch() -> list[str]:
         profile = config.init_profiles[session.init_profile] if session.init_profile else None

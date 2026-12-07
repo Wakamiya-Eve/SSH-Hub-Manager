@@ -27,7 +27,7 @@ def validate_session_name(name: str) -> str:
 
 class TmuxBackend:
     def __init__(self, state_dir: Path, command: str = "tmux", *,
-                 which=shutil.which, run=subprocess.run):
+                 which=shutil.which, run=subprocess.run, require_running: bool = False):
         executable = which(command)
         if not executable:
             raise BackendError(f"tmux executable not found: {command}")
@@ -68,6 +68,23 @@ class TmuxBackend:
                 temporary.unlink(missing_ok=True)
             raise BackendError(f"cannot prepare tmux configuration: {exc}") from exc
         self.prefix = [executable, "-S", str(self.socket), "-f", str(self.config_file)]
+        self.require_running = require_running
+        if require_running:
+            self.prefix.append("-N")
+
+    def serve(self):
+        """Run a foreground tmux server in the independent service."""
+        if self.socket.exists() or self.socket.is_symlink():
+            raise BackendError("tmux socket exists; verify and stop the old server or remove only a confirmed stale socket")
+        argv = [*self.prefix[:5], "-D"]
+        os.execve(argv[0], argv, self._env())
+
+    def ready(self) -> bool:
+        try:
+            policy = self._control(["show-options", "-gqv", "@ssh-hub-policy"])
+        except BackendError:
+            return False
+        return (policy or "").strip() == "v1"
 
     def _env(self):
         env = os.environ.copy()

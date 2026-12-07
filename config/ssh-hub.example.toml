@@ -2,6 +2,8 @@
 # This example intentionally contains no real host addresses, usernames, or keys.
 
 [hub]
+# Set true for independent systemd backend (tmux -N required).
+require_backend_service = false
 listen_host = "127.0.0.1"
 state_dir = "~/.local/state/ssh-hub-manager"
 log_dir = "~/.local/state/ssh-hub-manager/logs"

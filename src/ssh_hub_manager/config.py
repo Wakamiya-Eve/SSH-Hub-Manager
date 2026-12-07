@@ -119,11 +119,12 @@ def load_config(path: str | Path) -> HubConfig:
     base_dir = config_path.parent
 
     hub_raw = _table(raw.get("hub"), "hub")
-    _keys(hub_raw, {"listen_host", "state_dir", "log_dir"}, "hub")
+    _keys(hub_raw, {"listen_host", "state_dir", "log_dir", "require_backend_service"}, "hub")
     hub = HubSettings(
         listen_host=_string(hub_raw, "listen_host", "hub", "127.0.0.1"),
         state_dir=_path(hub_raw.get("state_dir"), "hub.state_dir", base_dir, "~/.local/state/ssh-hub-manager"),
         log_dir=_path(hub_raw.get("log_dir"), "hub.log_dir", base_dir, "~/.local/state/ssh-hub-manager/logs"),
+        require_backend_service=_boolean(hub_raw, "require_backend_service", "hub", False),
     )
 
     logging_raw = _table(raw.get("logging"), "logging")

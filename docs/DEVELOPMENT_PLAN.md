@@ -92,13 +92,15 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 
 **Acceptance (SH-09):** verify archive-and-clear preserves remote PID/cwd/environment/active command, startup and EOF capture, simultaneous rotation, disk-full behavior, retention, and resource use. pytest execution is deferred.
 
-### SH-07 — Service deployment and operational CLI
+### SH-07 — Service deployment and operational CLI — code implemented, acceptance pending
 - Provide a systemd unit example and setup/check scripts.
 - Add CLI operations for config check, target preflight, open/attach, list/status, archive, and close.
 - Bind listeners to an explicitly configured trusted interface by default.
 - Document firewall and client known_hosts setup.
 
-**Acceptance:** a clean Linux host can install and start the Hub from documented steps.
+- Render separate foreground tmux backend and native sshd listener units. Managed mode requires tmux -N to prevent a server starting in a listener cgroup. Add bootstrap/check scripts and session-status.
+
+**Acceptance (SH-09):** clean Linux deployment, sshd -t, cgroup isolation, listener restart survival and firewall checks.
 
 ### SH-08 — Windows Agent Forwarding extension
 - Implement a credential-provider contract without changing gateway routing or session-backend APIs.

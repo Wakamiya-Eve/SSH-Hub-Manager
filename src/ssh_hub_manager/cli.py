@@ -17,6 +17,7 @@ from .gateway.shell import GatewayError, dispatch_shell, open_session
 from .gateway.listener import render_listener_config
 from .gateway.dispatch import dispatch_request
 from .session_log import LogError, LogSpec, log_status
+from .deployment import backend_for_service, wait_backend, render_bundle, write_bundle, check_service_dependencies
 
 
 def _default_config() -> Path:
@@ -56,6 +57,16 @@ def _parser() -> argparse.ArgumentParser:
     listener.add_argument("session")
     listener.add_argument("--user", required=True, help="non-root Hub runtime account")
     listener.add_argument("--host-key", type=Path, required=True, help="absolute sshd host private key path")
+    subparsers.add_parser("backend-serve")
+    subparsers.add_parser("backend-ready")
+    subparsers.add_parser("deploy-check")
+    deploy = subparsers.add_parser("deploy-render")
+    deploy.add_argument("--user", required=True)
+    deploy.add_argument("--host-key", type=Path, required=True)
+    deploy.add_argument("--sshd", default="/usr/sbin/sshd")
+    deploy.add_argument("--output", type=Path, required=True)
+    status = subparsers.add_parser("session-status")
+    status.add_argument("session", nargs="?")
     return parser
 
 
@@ -104,6 +115,42 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{target.name:20} {status:8} {endpoint}")
         return 0
 
+    if args.command in {"backend-serve", "backend-ready", "deploy-check", "deploy-render", "session-status"}:
+        try:
+            if args.command == "backend-serve":
+                backend_for_service(config).serve()
+                return 1
+            if args.command == "backend-ready":
+                return 0 if wait_backend(config) else 1
+            if args.command == "deploy-check":
+                problems = check_service_dependencies(config)
+                for problem in problems:
+                    print(f"[FAIL] {problem}", file=sys.stderr)
+                if not problems:
+                    print("[OK] systemd deployment prerequisites")
+                return 1 if problems else 0
+            if args.command == "deploy-render":
+                write_bundle(args.output, render_bundle(config, user=args.user,
+                             host_key=args.host_key, sshd_path=args.sshd))
+                print(args.output)
+                return 0
+            if args.session is not None and args.session not in config.sessions:
+                raise GatewayError("unknown configured session")
+            backend = create_backend(config.session_backend, config.hub.state_dir,
+                                     require_running=config.hub.require_backend_service)
+            live = {state.name: state for state in backend.list_sessions()}
+            for name in ([args.session] if args.session else sorted(config.sessions)):
+                session = config.sessions[name]
+                state = live.get(name)
+                target = config.targets[session.target]
+                print(f"{name} target={session.target} enabled={target.enabled} "
+                      f"port={session.listen_port or '-'} present={state is not None} "
+                      f"attached={state.attached_clients if state else 0} logging={session.logging}")
+            return 0
+        except (BackendError, GatewayError, OSError, ValueError) as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
+
     if args.command in {"session-open", "session-detach", "session-close", "session-list", "gateway-shell", "gateway-dispatch", "gateway-config", "session-archive", "session-log-status"}:
         try:
             if args.command == "gateway-config":
@@ -126,13 +173,15 @@ def main(argv: list[str] | None = None) -> int:
                     for instance, status in log_status(spec, args.session):
                         print(f"{instance} {status}")
                     return 0
-                backend = create_backend(config.session_backend, config.hub.state_dir)
+                backend = create_backend(config.session_backend, config.hub.state_dir,
+                                         require_running=config.hub.require_backend_service)
                 for path in backend.archive(args.session, spec, clear_history=not args.no_clear,
                                             clear_screen=args.clear_screen):
                     print(path)
                     print(path.with_suffix(".txt"))
                 return 0
-            backend = create_backend(config.session_backend, config.hub.state_dir)
+            backend = create_backend(config.session_backend, config.hub.state_dir,
+                                         require_running=config.hub.require_backend_service)
             if args.command == "session-list":
                 for state in backend.list_sessions():
                     print(f"{state.name} attached={state.attached_clients}")

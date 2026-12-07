@@ -1,5 +1,3 @@
 # Operational scripts
 
-Host bootstrap and operational scripts will be added in SH-01/SH-07.
-
-Scripts must be safe to re-run, avoid embedding host-specific credentials, and print actionable diagnostics without exposing secrets.
+Run `bash scripts/setup.sh` as the runtime account, then `bash scripts/check.sh` (optional `--preflight`). See docs/DEPLOYMENT.md. No automatic credential migration or system service installation.

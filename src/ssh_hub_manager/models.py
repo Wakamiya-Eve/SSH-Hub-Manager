@@ -12,6 +12,7 @@ class HubSettings:
     listen_host: str
     state_dir: Path
     log_dir: Path
+    require_backend_service: bool = False
 
 
 @dataclass(frozen=True, slots=True)

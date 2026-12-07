@@ -7,7 +7,7 @@ from .tmux import TmuxBackend
 from ..models import SessionBackendConfig
 
 
-def create_backend(config: SessionBackendConfig, state_dir: Path) -> SessionBackend:
+def create_backend(config: SessionBackendConfig, state_dir: Path, *, require_running: bool = False) -> SessionBackend:
     if config.kind == "tmux":
-        return TmuxBackend(state_dir, config.command)
+        return TmuxBackend(state_dir, config.command, require_running=require_running)
     raise BackendError(f"unsupported session backend: {config.kind}")

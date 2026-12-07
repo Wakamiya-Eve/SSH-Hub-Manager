@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 through SH-06 code is implemented; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway and SFTP relay code are implemented; real client acceptance is pending.
+> Status: SH-00 through SH-07 code is implemented; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway and SFTP relay code are implemented; real client acceptance is pending.
 
 ## SH-01 capabilities
 
@@ -47,6 +47,10 @@ Regenerate and restart each SH-04 listener to enable the native SFTP subsystem. 
 ## SH-06 terminal logging
 
 Managed shell sessions record terminal output when `logging = true`. The recorder starts before outbound SSH, archives raw bytes and best-effort text on rotation and EOF, and supports per-instance logs, size/time rotation and retention. Run `ssh-hub session-archive NAME` to archive and clear tmux scrollback, `--no-clear` to archive only, or `--clear-screen` to also send Ctrl-L at an idle shell. `ssh-hub session-log-status NAME` reports the recorder's last state. See [docs/LOGGING.md](docs/LOGGING.md). SFTP never enters the recorder.
+
+## SH-07 systemd deployment
+
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for bootstrap, reviewable service bundle rendering, firewall and operations. The foreground tmux server is separate from sshd listeners. Managed mode requires tmux with `-N` support; manual mode remains available.
 
 ## Quick start
 
