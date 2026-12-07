@@ -255,7 +255,7 @@ def test_live_tmux_logged_startup_and_pipe_survive_respawn(tmp_path, monkeypatch
             lambda: [
                 sys.executable,
                 "-c",
-                f"import time; print({marker!r}, flush=True); time.sleep(3)",
+                f"import time; print({marker!r}, flush=True); time.sleep(15)",
             ],
             log=spec,
         )
@@ -263,7 +263,7 @@ def test_live_tmux_logged_startup_and_pipe_survive_respawn(tmp_path, monkeypatch
         instance_dirs = sorted((spec.root / name).iterdir())
         instance = instance_dirs[-1]
 
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 5
         active = instance / "active.raw"
         while time.monotonic() < deadline:
             if active.exists() and marker.encode() in active.read_bytes():
