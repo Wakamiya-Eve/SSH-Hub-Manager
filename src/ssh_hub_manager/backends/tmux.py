@@ -150,34 +150,6 @@ class TmuxBackend:
         validate_session_name(name)
         return next((item for item in self.list_sessions() if item.name == name), None)
 
-    @staticmethod
-    def _bootstrap_argv(instance: Path, argv: Sequence[str]) -> tuple[list[str], Path]:
-        """Hold the pane open until its recorder is ready, then exec the gate."""
-        marker = instance / "launch"
-        script = (
-            'marker=$1; shift; '
-            'while [ ! -e "$marker" ]; do sleep 0.05; done; '
-            'exec "$@"'
-        )
-        return (
-            ["/bin/sh", "-c", script, "ssh-hub-bootstrap", str(marker), *argv],
-            marker,
-        )
-
-    @staticmethod
-    def _release_bootstrap(marker: Path) -> None:
-        """Atomically release the pane's bootstrap shell."""
-        fd = os.open(
-            marker,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-            0o600,
-        )
-        try:
-            os.write(fd, b"start\n")
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-
     def ensure_session(self, name: str, launch: Callable[[], Sequence[str]], *,
                        log: LogSpec | None = None) -> bool:
         validate_session_name(name)
@@ -189,17 +161,21 @@ class TmuxBackend:
                 raise BackendError("invalid launch argv")
 
             instance = None
-            marker = None
-            pane_argv = argv
+            gate_argv = None
             if log is not None:
                 instance = new_instance(log, name)
                 gate_argv = [
                     sys.executable, "-m", "ssh_hub_manager.session_log",
                     "gate", str(instance), "--", *argv,
                 ]
-                pane_argv, marker = self._bootstrap_argv(instance, gate_argv)
+                # Keep the new pane alive while its recorder is initialized.
+                # A single bounded sleep process replaces the shell polling
+                # bootstrap; respawn-pane later replaces it with the gate.
+                hold_seconds = max(60, int(self.logger_ready_timeout) + 30)
+                command = f"exec /bin/sleep {hold_seconds}"
+            else:
+                command = "exec " + shlex.join(argv)
 
-            command = "exec " + shlex.join(pane_argv)
             args = ["new-session", "-d", "-s", name, "-x", "80", "-y", "24"]
             if instance is not None:
                 args.extend(["-P", "-F", "#{pane_id}"])
@@ -209,8 +185,6 @@ class TmuxBackend:
                 return True
 
             try:
-                # The pane initially runs a stable shell bootstrap. It cannot
-                # disappear while the Hub attaches the logger to the pane.
                 output = self._control([*args, command])
                 pane = (output or "").strip()
                 if not re.fullmatch(r"%\d+", pane):
@@ -234,7 +208,7 @@ class TmuxBackend:
                 while not (instance / "ready").is_file():
                     if self.health(name) is None:
                         raise BackendError(
-                            "tmux bootstrap pane exited before terminal logger became ready"
+                            "tmux startup holder exited before terminal logger became ready"
                         )
                     if time.monotonic() >= deadline:
                         raise BackendError("terminal logger readiness timeout")
@@ -247,9 +221,12 @@ class TmuxBackend:
                         f"terminal logger did not enter recording state: {status or 'unknown'}"
                     )
 
-                # Only now may the pane replace its bootstrap shell with the
-                # gate and, after the ready check, the downstream SSH client.
-                self._release_bootstrap(marker)
+                # Replace the temporary sleep process in the same pane.
+                # The pane identity and its pipe-pane recorder remain in place.
+                self._control([
+                    "respawn-pane", "-k", "-t", pane,
+                    "exec " + shlex.join(gate_argv),
+                ])
             except Exception as exc:
                 try:
                     self._control(["kill-session", "-t", "=" + name])

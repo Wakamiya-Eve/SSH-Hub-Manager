@@ -142,7 +142,7 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
             out = "lab\t0\n"
         elif op == "new-session":
             session = True
-            assert "ssh_hub_manager.session_log gate" in args[-1]
+            assert args[-1] == "exec /bin/sleep 60"
             out = "%7\n"
         elif op == "set-option":
             instance = spec.root / "lab" / args[-1]
@@ -151,6 +151,9 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
             (instance / "status").write_text("recording\n")
             (instance / "status").chmod(0o600)
             (instance / "ready").write_text("ok\n")
+        elif op == "respawn-pane":
+            assert args[1:4] == ["-k", "-t", "%7"]
+            assert "ssh_hub_manager.session_log gate" in args[-1]
         elif op == "show-options":
             out = instance.name + "\n"
         elif op == "display-message":
@@ -159,9 +162,14 @@ def test_tmux_log_gate_and_archive_without_relaunch(tmp_path, spec):
     backend = TmuxBackend(tmp_path / "state", which=lambda _: "tmux", run=fake)
     assert backend.ensure_session("lab", lambda: ["ssh", "user@host"], log=spec)
     new_command = next(args[-1] for args in calls if args[0] == "new-session")
-    assert 'while [ ! -e "$marker" ]' in new_command
-    assert 'exec "$@"' in new_command
-    assert (instance / "launch").is_file()
+    respawn_command = next(args[-1] for args in calls if args[0] == "respawn-pane")
+    assert new_command == "exec /bin/sleep 60"
+    assert "ssh_hub_manager.session_log gate" in respawn_command
+    assert not (instance / "launch").exists()
+    operations = [args[0] for args in calls]
+    assert operations.index("new-session") < operations.index("set-option")
+    assert operations.index("set-option") < operations.index("pipe-pane")
+    assert operations.index("pipe-pane") < operations.index("respawn-pane")
     assert not backend.ensure_session("lab", lambda: pytest.fail("must not relaunch"), log=spec)
     write_chunk(instance, b"recorded", spec.settings)
     paths = backend.archive("lab", spec)
@@ -197,7 +205,9 @@ def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
         elif op == "pipe-pane":
             # Simulate a recorder process that fails before publishing ready.
             assert instance is not None
-            assert not (instance / "launch").exists()
+            assert not (instance / "ready").exists()
+        elif op == "respawn-pane":
+            pytest.fail("SSH gate must not start before recorder readiness")
         elif op == "kill-session":
             session = False
         return subprocess.CompletedProcess(argv, 0, out, "")
@@ -212,6 +222,7 @@ def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
     assert not session
     assert instance is not None
     assert dict(log_status(spec, "lab"))[instance.name].startswith("failed:")
-    assert not (instance / "launch").exists()
+    assert not (instance / "ready").exists()
     operations = [args[0] for args in calls]
     assert operations.index("pipe-pane") < operations.index("kill-session")
+    assert "respawn-pane" not in operations
