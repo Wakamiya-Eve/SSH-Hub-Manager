@@ -1,0 +1,136 @@
+"""tmux adapter: a dedicated server socket, explicit lifecycle, no user config."""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import re
+import shutil
+import stat
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Callable, Sequence
+
+from .base import BackendError, SessionState
+
+
+def validate_session_name(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", name):
+        raise BackendError("session name must contain 1-64 safe ASCII characters")
+    return name
+
+
+class TmuxBackend:
+    def __init__(self, state_dir: Path, command: str = "tmux", *,
+                 which=shutil.which, run=subprocess.run):
+        executable = which(command)
+        if not executable:
+            raise BackendError(f"tmux executable not found: {command}")
+        self._run = run
+        self.directory = state_dir / "tmux"
+        try:
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            info = self.directory.lstat()
+        except OSError as exc:
+            raise BackendError(f"cannot prepare tmux directory: {exc}") from exc
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise BackendError("tmux directory must be owned by the runtime user and mode 0700")
+        self.socket = self.directory / "server.sock"
+        if len(os.fsencode(self.socket)) > 103:
+            raise BackendError("tmux socket path too long; configure a shorter state_dir")
+        self.prefix = [executable, "-S", str(self.socket), "-f", "/dev/null"]
+
+    def _env(self):
+        env = os.environ.copy()
+        env.pop("TMUX", None)
+        env.pop("TMUX_PANE", None)
+        return env
+
+    @contextmanager
+    def _locked(self):
+        try:
+            fd = os.open(self.directory / "lifecycle.lock",
+                         os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        except OSError as exc:
+            raise BackendError(f"cannot open lifecycle lock: {exc}") from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                raise BackendError("lifecycle lock must be a private regular file")
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
+
+    def _control(self, args: Sequence[str], *, allow_absent: bool = False):
+        try:
+            result = self._run([*self.prefix, *args], env=self._env(),
+                               capture_output=True, text=True, errors="replace",
+                               timeout=10, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise BackendError(f"tmux control operation failed: {exc}") from exc
+        if result.returncode:
+            detail = (result.stderr or "").strip()
+            if allow_absent and (
+                detail.startswith("no server running on ")
+                or (detail.startswith("error connecting to ") and "No such file or directory" in detail)
+                or detail == "no sessions"
+            ):
+                return None
+            raise BackendError(f"tmux {args[0]} failed: {detail[:300]}")
+        return result.stdout
+
+    def list_sessions(self) -> tuple[SessionState, ...]:
+        output = self._control(["list-sessions", "-F", "#{session_name}\t#{session_attached}"],
+                               allow_absent=True)
+        states = []
+        for line in (output or "").splitlines():
+            try:
+                name, count = line.split("\t")
+                states.append(SessionState(name, int(count)))
+            except ValueError as exc:
+                raise BackendError("unexpected tmux session listing") from exc
+        return tuple(states)
+
+    def health(self, name: str) -> SessionState | None:
+        validate_session_name(name)
+        return next((item for item in self.list_sessions() if item.name == name), None)
+
+    def ensure_session(self, name: str, launch: Callable[[], Sequence[str]]) -> bool:
+        validate_session_name(name)
+        with self._locked():
+            if self.health(name) is not None:
+                return False
+            argv = list(launch())
+            if not argv or any(not isinstance(arg, str) or "\x00" in arg for arg in argv):
+                raise BackendError("invalid launch argv")
+            # tmux parses semicolon command separators even in some argv forms.
+            # A single shell command, built exclusively from quoted argv, avoids
+            # tmux command injection and permits arbitrary spaces in arguments.
+            import shlex
+            command = "exec " + shlex.join(argv)
+            self._control(["new-session", "-d", "-s", name, "-x", "80", "-y", "24", command])
+            return True
+
+    def attach(self, name: str) -> int:
+        validate_session_name(name)
+        try:
+            # Inherit the sshd-provided PTY. No timeout: interactive operation.
+            return self._run([*self.prefix, "attach-session", "-t", "=" + name],
+                             env=self._env(), check=False).returncode
+        except OSError as exc:
+            raise BackendError(f"tmux attach failed: {exc}") from exc
+
+    def detach(self, name: str) -> None:
+        """Detach every attached client, not the downstream shell."""
+        validate_session_name(name)
+        with self._locked():
+            if self.health(name) is not None:
+                self._control(["detach-client", "-s", "=" + name])
+
+    def terminate(self, name: str) -> None:
+        validate_session_name(name)
+        with self._locked():
+            if self.health(name) is not None:
+                self._control(["kill-session", "-t", "=" + name])

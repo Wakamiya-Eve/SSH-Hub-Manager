@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 through SH-02 code is implemented; SH-02 pytest execution and live integration acceptance remain pending. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The SSH gateway, persistent shell path, and SFTP subsystem relay are not implemented yet.
+> Status: SH-00 through SH-03 code is implemented; pytest execution and live integration acceptance remain pending. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The SSH gateway, persistent shell path, and SFTP subsystem relay are not implemented yet.
 
 ## SH-01 capabilities
 
@@ -20,6 +20,10 @@ A small, script-oriented SSH workspace gateway for keeping outbound SSH shell se
 - Host-key verification is mandatory, with global or per-target known_hosts files. No automatic acceptance or update of unknown keys.
 - The local key must be a readable regular file owned by the runtime account with no group/other permissions. known_hosts must be readable, owned by root or the runtime account and not group/other writable.
 - Only unattended key authentication is supported in phase one. Encrypted keys that need a passphrase will fail in BatchMode; no fallback to passwords or a forwarded agent.
+
+## SH-03 persistence backend
+
+The `SessionBackend` contract and `TmuxBackend` implement create-once, attach, detach, list, terminate and health using a dedicated private socket under `state_dir/tmux`. Backend selection is configuration-driven; other tools require an adapter. Existing sessions are attached without rebuilding their launch command. Health means tmux session presence, not an SSH authentication guarantee. No automatic reconnect or command replay is implemented.
 
 ## Quick start
 

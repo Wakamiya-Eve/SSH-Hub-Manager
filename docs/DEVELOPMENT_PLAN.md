@@ -43,13 +43,16 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 
 **Acceptance:** pytest and live preflight on N2830, QWRT (where SSH is supported), GPU-13 and GPU-14 remain pending. Unknown or changed host keys must fail closed. No real credentials or target network information are committed.
 
-### SH-03 — Persistence backend abstraction
+### SH-03 — Persistence backend abstraction — code implemented, acceptance pending
 - Define a minimal interface: create/attach, list, detach, terminate, health.
 - Implement tmux backend first.
 - Make backend selection a config value; keep tmux-specific commands inside its adapter.
 - Define behavior when the backend executable is missing.
 
-**Acceptance:** a test session survives client detach and can be reattached from another client.
+- Use a dedicated private tmux socket, exact session names, a lifecycle lock, and lazy launch callbacks; do not touch existing user tmux sessions.
+- Keep tmux health distinct from remote authentication health. No automatic command replay.
+
+**Acceptance:** pytest execution and real detach/reattach tests are deferred to SH-09.
 
 ### SH-04 — Persistent shell path
 - Implement target-specific SSH listeners and authenticated client entry.
