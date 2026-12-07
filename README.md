@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 through SH-07 code is implemented; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway and SFTP relay code are implemented; real client acceptance is pending.
+> Status: SH-00 through SH-08 code is implemented; SH-09 is the next validation phase; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway and SFTP relay code are implemented; real client acceptance is pending.
 
 ## SH-01 capabilities
 
@@ -52,6 +52,10 @@ Managed shell sessions record terminal output when `logging = true`. The recorde
 
 See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for bootstrap, reviewable service bundle rendering, firewall and operations. The foreground tmux server is separate from sshd listeners. Managed mode requires tmux with `-N` support; manual mode remains available.
 
+## SH-08 Windows Agent Forwarding
+
+Select `credential_provider = "windows_agent"` for an agent target. Connect with `ssh -A`; its listener permits agent forwarding only. Live socket references are registered per session, not private keys. Existing downstream shells can be attached without a live agent; new authentication requires one. See [docs/AGENT_FORWARDING.md](docs/AGENT_FORWARDING.md) for refresh and expiry behavior.
+
 ## Quick start
 
 ```bash
@@ -100,7 +104,7 @@ See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) and [docs/ARCHITECTURE.
 ## Security and scope
 
 - The public example config contains aliases only; it does not publish real private-network addresses, usernames, key paths, or credentials.
-- Hub-local keys are the only implemented outbound credential mode. Each enabled `hub_local` target requires an explicit `identity_file`; the provider disables ambient SSH-agent use so it cannot accidentally consume a forwarded Windows agent. `forwarded_agent` is recognized as a reserved configuration type and reports as unsupported until SH-08.
+- Hub-local keys and forwarded-agent mode are implemented. Each enabled `hub_local` target requires an explicit private `identity_file` and disables ambient SSH-agent use. Agent targets require a live agent socket and may optionally select a public key file. No automatic private-key migration.
 - Host-key checking is mandatory; setting strict_host_key_checking=false is rejected. Unknown or changed target keys must be verified and added by the operator.
 - No database or dashboard is implemented. SH-04 provides a dedicated native sshd shell gateway; SFTP is routed separately; arbitrary SSH exec requests fail closed.
 - SFTP subsystem forwarding remains a mandatory core milestone, not replaced by browsing the Hub filesystem.

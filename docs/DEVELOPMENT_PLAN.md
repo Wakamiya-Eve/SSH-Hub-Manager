@@ -102,13 +102,15 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 
 **Acceptance (SH-09):** clean Linux deployment, sshd -t, cgroup isolation, listener restart survival and firewall checks.
 
-### SH-08 — Windows Agent Forwarding extension
+### SH-08 — Windows Agent Forwarding extension — code implemented, acceptance pending
 - Implement a credential-provider contract without changing gateway routing or session-backend APIs.
 - Support forwarded-agent sockets only while available; expose clear unavailable/expired state.
 - Refresh the socket reference on each new client login and allow an explicit refresh inside existing sessions.
 - Do not promise new authentication after Windows disconnects; already established downstream SSH sessions may continue.
 
-**Acceptance:** local-key and forwarded-agent modes coexist, and local-key mode remains fully functional without Windows online.
+- Select a validated live per-session socket explicitly, refresh its private reference on new agent-enabled logins, and expose a restricted non-PTY refresh channel that remains open while its source agent is needed. Existing SSH shells attach without a new authentication. SFTP uses its own live agent or the registered session socket; no downstream agent forwarding. Local-key mode remains isolated.
+
+**Acceptance (SH-09):** both providers coexist, agent expiry/refresh/new SFTP and retained SSH behavior are tested on Windows and Hub. Local-key mode works without Windows online.
 
 ### SH-09 — Reliability and long-duration validation
 - Test network loss, target reboot, Hub reboot, listener restart, client sleep/resume, and SFTP reconnect.

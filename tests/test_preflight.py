@@ -71,7 +71,8 @@ def test_preflight_skips_disabled_targets(configured):
     assert result.status == "skipped"
 
 
-def test_preflight_marks_forwarded_agent_as_reserved(configured, tmp_path):
+def test_preflight_reports_missing_forwarded_agent(configured, tmp_path, monkeypatch):
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
     path, _, key, known_hosts = configured
     text = path.read_text(encoding="utf-8")
     text = text.replace('credential_provider = "hub_local"', 'credential_provider = "windows_agent"')
@@ -80,7 +81,7 @@ def test_preflight_marks_forwarded_agent_as_reserved(configured, tmp_path):
     config = load_config(path)
     result = preflight_target(config.targets["test"], config)
     assert result.status == "failed"
-    assert "reserved for SH-08" in result.detail
+    assert "no SSH_AUTH_SOCK" in result.detail
 
 
 def test_preflight_unknown_target_alias_is_rejected(configured):

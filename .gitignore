@@ -18,3 +18,7 @@ config/ssh-hub.local.toml
 state/
 dist/
 build/
+
+# Local deployment artifacts contain private endpoint/configuration paths.
+deployment-local/
+deployment-local-*/

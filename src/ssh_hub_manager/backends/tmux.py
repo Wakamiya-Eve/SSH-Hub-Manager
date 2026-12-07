@@ -90,6 +90,7 @@ class TmuxBackend:
         env = os.environ.copy()
         env.pop("TMUX", None)
         env.pop("TMUX_PANE", None)
+        env.pop("SSH_AUTH_SOCK", None)
         return env
 
     @contextmanager

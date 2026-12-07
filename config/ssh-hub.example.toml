@@ -28,8 +28,8 @@ strict_host_key_checking = true
 [credentials.providers.hub_local]
 type = "hub_local"
 
-# Reserved extension point. Configuration recognizes this provider type,
-# but outbound Windows Agent Forwarding is not implemented until SH-08.
+# Optional Windows Agent Forwarding. For an agent target, select windows_agent
+# as credential_provider and omit identity_file or set it to a public .pub file.
 [credentials.providers.windows_agent]
 type = "forwarded_agent"
 

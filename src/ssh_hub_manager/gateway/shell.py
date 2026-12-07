@@ -11,6 +11,8 @@ from ..models import HubConfig, Session
 from ..profiles import build_profile_command
 from ..transport import build_target_command
 from ..session_log import LogSpec
+from ..agent import uses_agent, refresh_agent, select_agent
+from ..credentials import CredentialProviderError
 
 
 class GatewayError(ValueError):
@@ -28,17 +30,35 @@ def resolve_session(config: HubConfig, name: str) -> Session:
     return session
 
 
-def open_session(config: HubConfig, name: str, *, backend_factory=create_backend) -> int:
+def open_session(config: HubConfig, name: str, *, backend_factory=create_backend,
+                 environ: Mapping[str, str] | None = None) -> int:
     session = resolve_session(config, name)
     if config.hub.require_backend_service:
         backend = backend_factory(config.session_backend, config.hub.state_dir, require_running=True)
     else:
         backend = backend_factory(config.session_backend, config.hub.state_dir)
 
+    env = os.environ if environ is None else environ
+    current = env.get("SSH_AUTH_SOCK")
+    # Refresh even on attach, but a failed/missing agent cannot invalidate an
+    # already authenticated shell. New connections fail closed in launch().
+    socket = None
+    refresh_error = None
+    if current and uses_agent(config, name):
+        try:
+            socket = refresh_agent(config, name, current)
+        except (CredentialProviderError, OSError) as exc:
+            refresh_error = exc
+            print(f"[WARN] agent refresh: {exc}", file=sys.stderr)
+
     def launch() -> list[str]:
+        if refresh_error is not None:
+            raise GatewayError(str(refresh_error))
+        selected = socket or select_agent(config, name, current)
+
         profile = config.init_profiles[session.init_profile] if session.init_profile else None
         return build_target_command(config, session.target, mode="shell",
-                                    shell_command=build_profile_command(profile))
+                                    shell_command=build_profile_command(profile), agent_socket=selected)
 
     log = LogSpec(config.hub.log_dir, config.log_settings) if session.logging else None
     backend.ensure_session(session.name, launch, log=log)
@@ -62,4 +82,4 @@ def dispatch_shell(config: HubConfig, name: str, *,
         raise GatewayError("SSH exec/subsystem requests are not supported by the shell handler")
     if not env.get("SSH_TTY") or not terminal:
         raise GatewayError("an SSH PTY is required for a persistent shell")
-    return open_session(config, name, backend_factory=backend_factory)
+    return open_session(config, name, backend_factory=backend_factory, environ=env)

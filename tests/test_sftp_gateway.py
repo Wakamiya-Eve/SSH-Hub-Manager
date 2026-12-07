@@ -33,7 +33,7 @@ def test_sftp_dispatch_does_not_touch_shell_or_backend(configured):
     def forbidden(*args, **kwargs):
         pytest.fail("must not invoke shell")
     calls = []
-    def sftp(c, name):
+    def sftp(c, name, **kwargs):
         calls.append((c, name))
         return 7
     assert dispatch_request(config, "test-default",

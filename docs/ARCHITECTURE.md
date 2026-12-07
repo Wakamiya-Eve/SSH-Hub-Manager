@@ -12,7 +12,7 @@ This is not transparent TCP forwarding. It is an SSH application-layer gateway t
 
 ### Interactive shell
 
-SH-04 uses one dedicated native OpenSSH sshd listener per configured session port. The listener enforces public-key authentication and invokes the fixed gateway-shell command as a non-root runtime account. The dispatcher accepts only an interactive PTY shell and never executes the original client command. tmux is isolated in a private socket and client keybindings which expose local commands are disabled. No SFTP subsystem is enabled until SH-05.
+SH-04 uses one dedicated native OpenSSH sshd listener per configured session port. The listener enforces public-key authentication and invokes the fixed gateway-dispatch command as a non-root runtime account. The dispatcher accepts an interactive PTY shell, an exact non-PTY SFTP marker, or an exact agent-refresh command on agent-enabled endpoints; it never executes arbitrary original client commands. tmux is isolated in a private socket and client keybindings which expose local commands are disabled. SH-05 enables SFTP on the same endpoint.
 
 1. Client authenticates to the Hub endpoint.
 2. Gateway accepts PTY and shell requests.
@@ -53,9 +53,9 @@ This separation is required for MobaXterm's SFTP browser to see the target's rea
 - Unknown or changed target host keys fail closed pending operator verification.
 - SH-02 centralizes downstream argv construction in `transport.build_target_command` for preflight, shell and SFTP; the configured provider supplies authentication options after validating its own credentials. Strict verification is mandatory, with per-target known_hosts overrides. External SSH config, ambient agents and implicit password fallback are disabled. This module constructs commands only; process management belongs to later milestones.
 
-### Future Windows Agent provider
+### Windows Agent provider (SH-08)
 
-Define a credential-provider interface now. Phase one implements only HubLocalKeyProvider. A future ForwardedAgentProvider may use an SSH agent socket forwarded from Windows. The gateway and session backend must depend on the provider interface, not on key-file paths.
+ForwardedAgentProvider consumes a validated live socket from the current login or a private per-session reference. Transport supplies an explicit IdentityAgent, with no password fallback; hub_local still ignores agents. Listeners allow agent forwarding only for agent targets. Refresh affects subsequent connections, not running downstream processes.
 
 Agent availability is tied to the client connection that forwarded it. If Windows disconnects, the Hub must not assume it can authenticate new outbound connections with that agent. Existing authenticated downstream SSH processes may continue.
 
@@ -71,7 +71,7 @@ Minimum operations:
 - terminate(session_id)
 - health(session_id)
 
-Backend selection is configuration-driven. A different Linux distribution can select another compatible persistence tool by installing an adapter; the core target model does not depend on Debian package names.
+SH-07 managed deployment uses a separate foreground tmux service and native sshd listener units in separate systemd cgroups. Backend selection is configuration-driven. A different Linux distribution can select another compatible persistence tool by installing an adapter; the core target model does not depend on Debian package names.
 
 ## 5. Target and session profiles
 

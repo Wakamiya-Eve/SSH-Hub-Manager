@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 
 from ..models import HubConfig
+from ..agent import select_agent
 from ..transport import build_target_command
 from .shell import resolve_session
 
@@ -17,9 +18,11 @@ from .shell import resolve_session
 SFTP_COMMAND = "/bin/false ssh-hub-sftp-v1"
 
 
-def relay_sftp(config: HubConfig, name: str, *, exec_process=os.execvp) -> int:
+def relay_sftp(config: HubConfig, name: str, *, exec_process=os.execvp, environ=None) -> int:
     session = resolve_session(config, name)
-    argv = build_target_command(config, session.target, mode="sftp")
+    env = os.environ if environ is None else environ
+    socket = select_agent(config, name, env.get("SSH_AUTH_SOCK"))
+    argv = build_target_command(config, session.target, mode="sftp", agent_socket=socket)
     # Replace the forced-command process. Descriptors 0/1/2 are inherited
     # unchanged; EOF, backpressure and exit status belong to OpenSSH/sshd.
     exec_process(argv[0], argv)

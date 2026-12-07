@@ -13,6 +13,8 @@ SH-03/04 add mocked tmux lifecycle tests, fixed sshd listener rendering and vali
 
 SH-05 adds SFTP dispatch, strict target selection and descriptor-handoff unit tests. SH-06 adds raw/text rotation, retention, recorder EOF, private permissions, per-instance isolation and mocked tmux archive tests. Full pytest and actual integration acceptance remain deferred to SH-09.
 
+SH-07 adds deployment bundle rendering tests; SH-08 covers agent socket validation, reference refresh/expiry, provider isolation, command building, listener options and existing shell reattachment. Mock probes and real temporary Unix sockets do not replace actual forwarded signing tests in SH-09.
+
 Run from the repository root:
 
 ```bash

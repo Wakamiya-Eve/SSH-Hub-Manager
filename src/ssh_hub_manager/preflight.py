@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -43,6 +44,7 @@ def preflight_target(
         command = build_target_command(
             config, target.name, mode="preflight",
             ssh_executable=ssh_executable or "ssh", timeout=effective_timeout,
+            agent_socket=os.environ.get("SSH_AUTH_SOCK"),
         )
         if not ssh_executable:
             return TargetPreflightResult(target.name, "failed", "OpenSSH client executable 'ssh' not found")

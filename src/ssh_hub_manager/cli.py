@@ -13,7 +13,9 @@ from .environment import check_environment
 from .models import SessionBackendConfig
 from .preflight import preflight_targets
 from .backends import BackendError, create_backend
-from .gateway.shell import GatewayError, dispatch_shell, open_session
+from .gateway.shell import GatewayError, dispatch_shell, open_session, resolve_session
+from .credentials import CredentialProviderError
+from .agent import agent_status, refresh_agent
 from .gateway.listener import render_listener_config
 from .gateway.dispatch import dispatch_request
 from .session_log import LogError, LogSpec, log_status
@@ -67,6 +69,8 @@ def _parser() -> argparse.ArgumentParser:
     deploy.add_argument("--output", type=Path, required=True)
     status = subparsers.add_parser("session-status")
     status.add_argument("session", nargs="?")
+    subparsers.add_parser("agent-status", help="probe the registered agent").add_argument("session")
+    subparsers.add_parser("agent-refresh", help="register this local login's SSH_AUTH_SOCK").add_argument("session")
     return parser
 
 
@@ -114,6 +118,20 @@ def main(argv: list[str] | None = None) -> int:
             )
             print(f"{target.name:20} {status:8} {endpoint}")
         return 0
+
+    if args.command in {"agent-status", "agent-refresh"}:
+        try:
+            resolve_session(config, args.session)
+            if args.command == "agent-refresh":
+                refresh_agent(config, args.session, os.environ.get("SSH_AUTH_SOCK"))
+                print("[OK] agent registered; source connection must remain open")
+                return 0
+            ok, detail = agent_status(config, args.session)
+            print(detail)
+            return 0 if ok else 1
+        except (CredentialProviderError, GatewayError, OSError) as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
 
     if args.command in {"backend-serve", "backend-ready", "deploy-check", "deploy-render", "session-status"}:
         try:
@@ -190,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 backend.terminate(args.session)
             return 0
-        except (BackendError, GatewayError, LogError, ValueError, OSError) as exc:
+        except (BackendError, GatewayError, CredentialProviderError, LogError, ValueError, OSError) as exc:
             print(f"[FAIL] {exc}", file=sys.stderr)
             return 1
 

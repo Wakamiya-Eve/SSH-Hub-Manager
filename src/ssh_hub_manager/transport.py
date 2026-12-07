@@ -1,6 +1,6 @@
 """Shared outbound SSH command construction for preflight, shell and SFTP.
 
-No network connection or process is created here. Callers own process lifetimes.
+No downstream SSH connection is created here. Agent providers may probe a local socket.
 Configuration and provider selection are operator-controlled, not client input.
 """
 
@@ -49,6 +49,7 @@ def build_target_command(
     ssh_executable: str = "ssh",
     timeout: int | None = None,
     shell_command: str | None = None,
+    agent_socket: str | None = None,
 ) -> list[str]:
     """Resolve a configured alias and build an argv with one authentication policy.
 
@@ -76,7 +77,7 @@ def build_target_command(
 
     try:
         provider_config = config.credential_providers[target.credential_provider]
-        provider = create_credential_provider(provider_config.kind)
+        provider = create_credential_provider(provider_config.kind, agent_socket=agent_socket)
         auth_options = provider.ssh_options(target)
         known_hosts = _known_hosts_option(target.known_hosts_file or config.known_hosts_file)
     except KeyError as exc:
