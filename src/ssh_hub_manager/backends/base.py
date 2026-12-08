@@ -4,11 +4,19 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+import re
 from typing import Callable, Protocol, Sequence
 
 
 class BackendError(RuntimeError):
     """Runtime backend unavailable or operation failed."""
+
+
+def validate_session_name(name: str) -> str:
+    """Validate the backend-neutral logical session identifier."""
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", name):
+        raise BackendError("session name must contain 1-64 safe ASCII characters")
+    return name
 
 
 @dataclass(frozen=True, slots=True)

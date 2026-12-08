@@ -77,3 +77,21 @@ def test_enabled_hub_local_target_requires_explicit_identity_file(tmp_path):
     )
     with pytest.raises(ConfigError, match="identity_file is required"):
         load_config(path)
+
+def test_dtach_backend_is_accepted_and_must_match_session_backend(configured):
+    path, _, _, _ = configured
+    content = path.read_text(encoding="utf-8")
+    content = content.replace('type = "tmux"', 'type = "dtach"')
+    content = content.replace('backend = "tmux"', 'backend = "dtach"')
+    path.write_text(content, encoding="utf-8")
+    config = load_config(path)
+    assert config.session_backend.kind == "dtach"
+    assert config.sessions["test-default"].backend == "dtach"
+
+
+def test_unknown_session_backend_is_rejected(configured):
+    path, _, _, _ = configured
+    content = path.read_text(encoding="utf-8").replace('type = "tmux"', 'type = "screen"')
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ConfigError, match="tmux.*dtach"):
+        load_config(path)

@@ -14,13 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Sequence
 
-from .base import BackendError, SessionState
-
-
-def validate_session_name(name: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", name):
-        raise BackendError("session name must contain 1-64 safe ASCII characters")
-    return name
+from .base import BackendError, SessionState, validate_session_name
 
 
 class TmuxSessionRuntime:

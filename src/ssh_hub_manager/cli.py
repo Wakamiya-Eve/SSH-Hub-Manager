@@ -194,8 +194,14 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 backend = create_backend(config.session_backend, config.hub.state_dir,
                                          require_running=config.hub.require_backend_service)
+                clear_history = not args.no_clear
+                if backend.coordinator.history is None:
+                    if args.clear_screen:
+                        raise LogError("selected runtime has no terminal scrollback to clear")
+                    # dtach has no retained history; its default archive is storage-only.
+                    clear_history = False
                 for path in backend.coordinator.archive(
-                    args.session, spec, clear_history=not args.no_clear,
+                    args.session, spec, clear_history=clear_history,
                     clear_screen=args.clear_screen,
                 ):
                     print(path)

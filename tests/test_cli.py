@@ -35,3 +35,51 @@ def test_example_config_check_via_cli(capsys):
     example = Path(__file__).parents[1] / "config" / "ssh-hub.example.toml"
     assert main(["--config", str(example), "config-check"]) == 0
     assert "enabled=0" in capsys.readouterr().out
+
+def _select_dtach_config(path):
+    raw = path.read_text(encoding="utf-8")
+    raw = raw.replace('type = "tmux"', 'type = "dtach"')
+    raw = raw.replace('command = "tmux"', 'command = "dtach"')
+    raw = raw.replace('backend = "tmux"', 'backend = "dtach"')
+    path.write_text(raw, encoding="utf-8")
+
+
+def test_dtach_archive_defaults_to_storage_only(configured, monkeypatch):
+    import ssh_hub_manager.cli as cli
+
+    path, _, _, _ = configured
+    _select_dtach_config(path)
+    calls = []
+
+    class Coordinator:
+        history = None
+
+        def archive(self, name, spec, *, clear_history=True, clear_screen=False):
+            calls.append((name, clear_history, clear_screen))
+            return ()
+
+    class Backend:
+        coordinator = Coordinator()
+
+    monkeypatch.setattr(cli, "create_backend", lambda *args, **kwargs: Backend())
+    assert main(["--config", str(path), "session-archive", "test-default"]) == 0
+    assert calls == [("test-default", False, False)]
+
+
+def test_dtach_archive_rejects_clear_screen(configured, monkeypatch, capsys):
+    import ssh_hub_manager.cli as cli
+
+    path, _, _, _ = configured
+    _select_dtach_config(path)
+
+    class Coordinator:
+        history = None
+
+    class Backend:
+        coordinator = Coordinator()
+
+    monkeypatch.setattr(cli, "create_backend", lambda *args, **kwargs: Backend())
+    assert main([
+        "--config", str(path), "session-archive", "test-default", "--clear-screen"
+    ]) == 1
+    assert "no terminal scrollback" in capsys.readouterr().err

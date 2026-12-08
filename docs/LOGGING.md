@@ -38,3 +38,13 @@ When the runtime's PTY closes normally, the remote exits, or SSH detects failure
 ## Deferred acceptance
 
 Run high-volume and idle rotation, manual rotation during continuous output, normal exit, network interruption, client disconnect, disk full, permissions, retention, disabled logging and SFTP isolation tests. Compare concatenated raw bytes to known output. Confirm remote PID/cwd/env across archive and verify that no clear operation reaches an active application unless explicitly requested. Validate memory/disk/CPU usage on the actual Hub.
+
+## DtachBackend output observation (SH-12)
+
+When dtach is selected, DtachPTYOutputTap connects a dedicated observer to the dtach 0.9 Unix socket. The observer sends the dtach client MSG_ATTACH and MSG_REDRAW/REDRAW_NONE packets, then the worker execs the same Recorder with the observer socket as stdin. REDRAW_NONE is essential: it prevents the observer from changing the window size chosen by interactive clients. The observer creates no second PTY and no output-pump thread.
+
+The observer uses dtach's internal client packet layout, so the runtime and environment checks pin the supported binary to dtach 0.9. Do not remove this guard without revalidating the packet layout and live output capture on the target architecture.
+
+The recorder now treats SIGTERM as a graceful stop as well as EOF: it rotates/finalizes the current raw stream, marks the instance closed and releases the tap lock. This lets the dtach observer service stop without leaving an unfinished active.raw file. Tmux continues to use its existing pipe-pane output tap.
+
+Dtach has no retained terminal scrollback. `session-archive` therefore rotates persisted transcript data only by default; `--clear-screen` is rejected. Tmux keeps its existing history-clear behavior.

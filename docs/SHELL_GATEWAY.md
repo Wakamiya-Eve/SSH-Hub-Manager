@@ -1,10 +1,10 @@
 # SH-04 shell gateway (manual deployment reference)
 
-Status: code delivered; actual OpenSSH, tmux and Windows integration acceptance deferred to SH-09. SH-05 adds SFTP to the same endpoint; SH-10 forwards generic SSH exec requests to the configured target. See SFTP_GATEWAY.md.
+Status: code delivered; actual OpenSSH and Windows integration acceptance remains pending. SH-05 adds SFTP, SH-10 forwards generic SSH exec requests, SH-11 decouples runtime/transcript services, and SH-12 adds DtachBackend. See SFTP_GATEWAY.md and DTACH_BACKEND.md.
 
 ## Setup boundary
 
-Install OpenSSH client/server, tmux and Python 3.11+ on the Linux Hub. Use a dedicated non-root Hub runtime account with a POSIX-compatible login shell and an account status eligible for sshd login (the generated listener uses UsePAM no; locked accounts may be rejected). Password authentication remains disabled. Install the package in that account's venv and provision the Hub-local outbound credentials and independently verified known_hosts per SH-02. Install only trusted Windows public keys in the configured authorized_keys file; satisfy sshd StrictModes for the file and its directories. All authorized keys for this initial single-operator Hub can access all configured listeners.
+Install OpenSSH client/server, Python 3.11+, and the selected persistence backend (tmux or dtach 0.9) on the Linux Hub. Use a dedicated non-root Hub runtime account with a POSIX-compatible login shell and an account status eligible for sshd login (the generated listener uses UsePAM no; locked accounts may be rejected). Password authentication remains disabled. Install the package in that account's venv and provision the Hub-local outbound credentials and independently verified known_hosts per SH-02. Install only trusted Windows public keys in the configured authorized_keys file; satisfy sshd StrictModes for the file and its directories. All authorized keys for this initial single-operator Hub can access all configured listeners.
 
 No root process reads the operator TOML as root. The CLI renders an sshd config as the runtime user; a trusted administrator reviews and installs it as a root-owned config, and starts the native sshd listener. Use an actual Hub IP on a trusted LAN/VPN, not 0.0.0.0 or ::. Loopback is the safe example default; an explicit LAN/VPN IP is needed for Windows access. Do not expose the ports publicly. The normal system sshd and its port 22 remain unchanged.
 
@@ -57,9 +57,9 @@ From Windows, connect using the Hub's address, logical session port and runtime 
 ssh -p 2202 HUB_RUNTIME_USER@HUB_ADDRESS
 ~~~
 
-A normal interactive connection attaches to the persistent session. Closing the SSH client detaches its tmux client; the Hub-owned tmux server and downstream SSH process are intended to remain alive. Explicitly exiting the target shell ends that session. Multiple clients attaching to the same session share terminal input/output. To isolate work, configure distinct sessions/ports.
+A normal interactive connection attaches to the configured persistent session. Closing the SSH client detaches its client; the Hub-owned backend and downstream SSH process are intended to remain alive. Explicitly exiting the target shell ends that session. Multiple clients share terminal input/output. To isolate work, configure distinct sessions/ports.
 
-SH-11 moves this create-once/attach lifecycle out of Gateway Shell into SessionCoordinator. SessionRuntime owns only the persistent PTY lifecycle; TranscriptService owns optional recording and archive behavior. The current TmuxBackend remains a compatibility facade over TmuxSessionRuntime and TmuxPTYOutputTap. See SESSION_RUNTIME.md for the backend contract and future dtach boundary.
+SH-11 moves create-once/attach orchestration into SessionCoordinator. SH-12 adds DtachBackend alongside TmuxBackend. With dtach selected, the client PTY is passed through without tmux terminal emulation or Hub-side scrollback; MobaXterm owns its local scrollback. Multiple clients share one PTY size, controlled by the most recent attach/resize. See SESSION_RUNTIME.md and DTACH_BACKEND.md for the backend contract and acceptance requirements.
 
 ## Initialization
 
@@ -75,7 +75,7 @@ ssh-hub session-detach n2830-workspace
 ssh-hub session-close n2830-workspace
 ~~~
 
-These commands operate on the isolated tmux socket only. The tmux client prefix and default root/prefix keybindings are disabled so the SSH frontend cannot invoke a Hub-local shell through tmux shortcuts. Use the local CLI for detach/close; normal Windows disconnect also detaches. The history buffer is bounded to 10000 lines; SH-06 adds transcript logging/rotation (see LOGGING.md). An existing SH-03 tmux server without the new managed policy is refused for attachment; close its sessions locally before starting the updated gateway.
+These commands operate on the currently configured backend. Tmux disables its client prefix and default root/prefix keybindings so the SSH frontend cannot invoke a Hub-local shell through tmux shortcuts. Use the local CLI for detach/close; normal Windows disconnect also detaches. Tmux history is bounded to 10000 lines; dtach has no Hub-side scrollback. SH-06 adds transcript logging/rotation (see LOGGING.md). An existing unmanaged tmux server is refused for attachment; close its sessions locally before starting the updated gateway.
 
 ## Deferred acceptance
 

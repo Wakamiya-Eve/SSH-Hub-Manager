@@ -1,4 +1,5 @@
 from dataclasses import replace
+import subprocess
 from pathlib import Path
 import pytest
 from ssh_hub_manager.deployment import render_bundle, write_bundle
@@ -39,3 +40,55 @@ def test_rejects_unmanaged_root_disabled(configured):
     config = replace(config, targets={"test": replace(config.targets["test"], enabled=False)})
     with pytest.raises(GatewayError, match="no enabled sessions"):
         render_bundle(config, user="hubuser", host_key=Path("/etc/ssh/key"))
+
+def _dtach_managed(configured):
+    config = managed(configured)
+    path = config.source_path
+    raw = path.read_text(encoding="utf-8")
+    raw = raw.replace('type = "tmux"', 'type = "dtach"')
+    raw = raw.replace('command = "tmux"', 'command = "dtach"')
+    raw = raw.replace('backend = "tmux"', 'backend = "dtach"')
+    path.write_text(raw, encoding="utf-8")
+    return load_config(path)
+
+
+def test_dtach_bundle_uses_per_session_user_services(configured):
+    config = _dtach_managed(configured)
+    files = render_bundle(
+        config,
+        user="hubuser",
+        host_key=Path("/etc/ssh/key"),
+        python_executable="/opt/hub/bin/python",
+    )
+    assert "ssh-hub-backend.service" not in files
+    assert "ssh-hub-listener-dtach@.service" in files
+    assert "ssh-hub-listener@.service" not in files
+    listener = files["ssh-hub-listener-dtach@.service"]
+    assert "backend-ready" in listener
+    assert "--login -u hubuser --" in listener
+    assert "Requires=ssh-hub-backend.service" not in listener
+    assert "KillMode=control-group" in listener
+    assert "listeners/test-default.conf" in files
+
+
+def test_dtach_service_dependencies_require_user_manager_and_linger(
+    configured, monkeypatch
+):
+    import ssh_hub_manager.deployment as deployment
+
+    config = _dtach_managed(configured)
+    monkeypatch.setattr(deployment.shutil, "which", lambda name: f"/usr/bin/{name}")
+
+    def fake_run(command, **kwargs):
+        if command[-1] == "--version":
+            return subprocess.CompletedProcess(
+                command, 0, "dtach - version 0.9\n", ""
+            )
+        if "show-environment" in command:
+            return subprocess.CompletedProcess(command, 0, "PATH=/usr/bin\n", "")
+        if "show-user" in command:
+            return subprocess.CompletedProcess(command, 0, "yes\n", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(deployment.subprocess, "run", fake_run)
+    assert deployment.check_service_dependencies(config) == ()

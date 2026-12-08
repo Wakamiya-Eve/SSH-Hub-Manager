@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 through SH-08 code is implemented; SH-10 Exec forwarding code is implemented with pytest coverage. N2830 pytest acceptance and SH-09 live integration validation remain pending; no deployment acceptance is claimed.
+> Status: SH-00 through SH-12 code is implemented. SH-11 passed the N2830 full regression (132 passed); SH-12 code/tests are added, with N2830 pytest and live MobaXterm acceptance pending. No SH-12 deployment acceptance is claimed.
 
 ## SH-01 capabilities
 
@@ -23,11 +23,11 @@ A small, script-oriented SSH workspace gateway for keeping outbound SSH shell se
 
 ## SH-03 persistence backend
 
-The `SessionBackend` contract and `TmuxBackend` implement create-once, attach, detach, list, terminate and health using a dedicated private socket under `state_dir/tmux`. Backend selection is configuration-driven; other tools require an adapter. Existing sessions are attached without rebuilding their launch command. Health means tmux session presence, not an SSH authentication guarantee. No automatic reconnect or command replay is implemented.
+The `SessionRuntime` contract is implemented by parallel `TmuxBackend` and `DtachBackend` adapters. Both implement create-once, attach, detach, list, terminate and health. Backend selection is configuration-driven; existing sessions attach without rebuilding their launch command. Health means runtime session presence, not an SSH authentication guarantee. No automatic reconnect or command replay is implemented.
 
 ## SH-04 persistent shell gateway
 
-A logical session can expose an optional `listen_port`, unique within the config. The same target can have separate plain and initialized sessions. The Hub's native OpenSSH server accepts public-key authentication and allocates the PTY; a fixed ForceCommand attaches to the managed tmux session. The target sees a downstream connection from the Hub, not the Windows endpoint.
+A logical session can expose an optional `listen_port`, unique within the config. The same target can have separate plain and initialized sessions. The Hub's native OpenSSH server accepts public-key authentication and allocates the PTY; a fixed ForceCommand attaches to the configured persistent backend. The target sees a downstream connection from the Hub, not the Windows endpoint. Tmux provides Hub-side terminal multiplexing; dtach passes the client PTY through without tmux terminal emulation.
 
 Local controls (run as the Hub runtime user):
 
@@ -38,7 +38,7 @@ ssh-hub session-detach n2830-default
 ssh-hub session-close n2830-default
 ```
 
-See [docs/SHELL_GATEWAY.md](docs/SHELL_GATEWAY.md) for manual listener setup, initialization profiles, security boundaries and deferred acceptance. SH-05 adds native SFTP to the same logical endpoint; MobaXterm acceptance remains pending.
+See [docs/SHELL_GATEWAY.md](docs/SHELL_GATEWAY.md) for manual listener setup, initialization profiles and security boundaries. See [docs/DTACH_BACKEND.md](docs/DTACH_BACKEND.md) for dtach behavior, version constraints and acceptance. SH-05 adds native SFTP to the same logical endpoint; MobaXterm acceptance remains pending.
 
 ## SH-10 SSH Exec forwarding
 
@@ -50,11 +50,11 @@ Regenerate and restart each SH-04 listener to enable the native SFTP subsystem. 
 
 ## SH-06 terminal logging
 
-Managed shell sessions record terminal output when `logging = true`. The recorder starts before outbound SSH, archives raw bytes and best-effort text on rotation and EOF, and supports per-instance logs, size/time rotation and retention. Run `ssh-hub session-archive NAME` to archive and clear tmux scrollback, `--no-clear` to archive only, or `--clear-screen` to also send Ctrl-L at an idle shell. `ssh-hub session-log-status NAME` reports the recorder's last state. See [docs/LOGGING.md](docs/LOGGING.md). SFTP never enters the recorder.
+Managed shell sessions record terminal output when `logging = true`. The recorder starts before outbound SSH, archives raw bytes and best-effort text on rotation and EOF, and supports per-instance logs, size/time rotation and retention. Run `ssh-hub session-archive NAME` to archive and clear tmux scrollback, `--no-clear` to archive only, or `--clear-screen` to also send Ctrl-L at an idle tmux shell. Dtach has no retained scrollback, so its default archive is storage-only and `--clear-screen` is unsupported. `ssh-hub session-log-status NAME` reports the recorder's last state. See [docs/LOGGING.md](docs/LOGGING.md). SFTP never enters the recorder.
 
 ## SH-07 systemd deployment
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for bootstrap, reviewable service bundle rendering, firewall and operations. The foreground tmux server is separate from sshd listeners. Managed mode requires tmux with `-N` support; manual mode remains available.
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for bootstrap, reviewable service bundle rendering, firewall and operations. The foreground tmux server is separate from sshd listeners. Managed dtach mode uses per-session transient systemd user services for masters and recorders, outside the listener cgroup; it requires dtach 0.9 and user lingering. Manual mode remains available.
 
 ## SH-08 Windows Agent Forwarding
 

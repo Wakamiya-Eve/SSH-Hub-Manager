@@ -84,10 +84,41 @@ def check_environment(
         )
     else:
         try:
+            version_args = ("--version",) if backend.kind == "dtach" else ("-V",)
             completed = run(
-                [backend_executable, "-V"], capture_output=True, text=True, timeout=5, check=False
+                [backend_executable, *version_args],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
             )
             detail = (completed.stdout or completed.stderr or "available").strip().splitlines()[0]
+            supported = completed.returncode == 0
+            if backend.kind == "dtach":
+                supported = supported and "dtach - version 0.9" in detail
+            if not supported:
+                requirement = (
+                    "dtach 0.9 is required for the supported PTY output observer protocol"
+                    if backend.kind == "dtach"
+                    else "configured session backend version check failed"
+                )
+                checks.append(
+                    DependencyCheck(
+                        name=f"session-backend:{backend.kind}",
+                        available=False,
+                        required=True,
+                        detail=requirement,
+                    )
+                )
+            else:
+                checks.append(
+                    DependencyCheck(
+                        name=f"session-backend:{backend.kind}",
+                        available=True,
+                        required=True,
+                        detail=detail[:240],
+                    )
+                )
         except (OSError, subprocess.SubprocessError) as exc:
             checks.append(
                 DependencyCheck(
@@ -95,15 +126,6 @@ def check_environment(
                     available=False,
                     required=True,
                     detail=f"could not execute: {exc}",
-                )
-            )
-        else:
-            checks.append(
-                DependencyCheck(
-                    name=f"session-backend:{backend.kind}",
-                    available=True,
-                    required=True,
-                    detail=detail[:240],
                 )
             )
 

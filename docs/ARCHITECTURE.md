@@ -12,7 +12,7 @@ This is not transparent TCP forwarding. It is an SSH application-layer gateway t
 
 ### Interactive shell
 
-SH-04 uses one dedicated native OpenSSH sshd listener per configured session port. The listener enforces public-key authentication and invokes the fixed gateway-dispatch command as a non-root runtime account. The dispatcher accepts an interactive PTY shell, an exact non-PTY SFTP marker, an exact agent-refresh command on agent-enabled endpoints, or a generic SSH exec request. Exec commands are forwarded unchanged to the configured target and are never evaluated on the Hub. tmux is isolated in a private socket and client keybindings which expose local commands are disabled. SH-05 enables SFTP on the same endpoint.
+SH-04 uses one dedicated native OpenSSH sshd listener per configured session port. The listener enforces public-key authentication and invokes the fixed gateway-dispatch command as a non-root runtime account. The dispatcher accepts an interactive PTY shell, an exact non-PTY SFTP marker, an exact agent-refresh command on agent-enabled endpoints, or a generic SSH exec request. Exec commands are forwarded unchanged to the configured target and are never evaluated on the Hub. the configured persistent backend is isolated from SSH request classification. Tmux disables client keybindings that expose Hub-local commands; dtach passes the sshd PTY through without tmux terminal emulation. SH-05 enables SFTP on the same endpoint.
 
 1. Client authenticates to the Hub endpoint.
 2. Gateway accepts PTY and shell requests.
@@ -74,11 +74,11 @@ The gateway does not own persistent-session or transcript lifecycle details. SH-
 - **TranscriptService** owns recording-instance creation, recorder command construction, readiness/failure handling, storage/rotation/archive policy and status. It knows the PTYOutputTap contract, not tmux commands.
 - **SessionHistory** is an optional capability for clearing retained terminal history. A runtime without this capability can still archive with `--no-clear`.
 
-The tmux implementation is split into `TmuxSessionRuntime` (persistent PTY lifecycle) and `TmuxPTYOutputTap` (tmux `pipe-pane` integration). The public `TmuxBackend` remains as a compatibility facade: old `ensure_session(..., log=...)` and `archive(...)` callers are delegated to SessionCoordinator/TranscriptService. New gateway code uses the coordinator directly.
+The tmux implementation is split into `TmuxSessionRuntime` and `TmuxPTYOutputTap` (`pipe-pane`). SH-12 adds parallel `DtachSessionRuntime` and `DtachPTYOutputTap` adapters. Dtach uses one foreground master per session and a dedicated dtach 0.9 observer socket; the observer passes raw PTY bytes directly to the existing Recorder using REDRAW_NONE, without a second PTY or output-pump thread. Dtach omits SessionHistory because it has no retained scrollback; archive is storage-only and `--clear-screen` is rejected. The public backend facades compose these adapters with the same SessionCoordinator and TranscriptService.
 
-The runtime protocol deliberately contains no LogSpec, log directory, rotation, RAW/TXT export or retention concepts. A future dtach adapter can implement SessionRuntime and, if it supports byte capture, PTYOutputTap; it does not need to import TranscriptService storage internals. If it cannot clear scrollback, it can omit SessionHistory and retain archive-only operation.
+The runtime protocol deliberately contains no LogSpec, log directory, rotation, RAW/TXT export or retention concepts. Both backends reuse the existing SH-06 transcript storage implementation. The dtach observer relies on an internal, version-pinned dtach 0.9 client protocol; other versions are rejected until revalidated.
 
-SH-07 managed deployment continues to use a separate foreground tmux service and native sshd listener units in separate systemd cgroups. Backend selection remains configuration-driven; target and SSH semantics do not depend on the selected persistence tool.
+Managed tmux deployment uses a shared foreground backend service separate from native sshd listener units. Managed dtach deployment instead runs each master and recorder as transient systemd user services, outside the listener cgroup, and requires user lingering. Backend selection remains configuration-driven; target and SSH semantics do not depend on the selected persistence tool.
 
 ## 5. Target and session profiles
 
@@ -115,7 +115,7 @@ SFTP is associated with the target, not with the shell's current directory or en
 - Windows client disconnect: persistent Hub session remains.
 - SFTP client disconnect: only the SFTP channel closes.
 - Hub-to-target SSH disconnect: current remote shell is lost unless the target application itself has independent persistence. Recovery creates a new shell and reruns initialization; it must not replay arbitrary commands.
-- Hub reboot: Hub-side tmux and outbound SSH processes are lost unless separately configured for OS-level recovery; no claim of surviving a Hub reboot is made in the first release.
+- Hub reboot: Hub-side runtime sessions and outbound SSH processes are lost unless separately configured for OS-level recovery; no claim of surviving a Hub reboot is made in the first release.
 - Target reboot: downstream SSH session ends; a new session is required.
 - Agent unavailable: forwarded-agent authentication cannot create new outbound connections; local-key mode is unaffected.
 

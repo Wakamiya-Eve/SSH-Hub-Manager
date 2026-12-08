@@ -149,6 +149,8 @@ def load_config(path: str | Path) -> HubConfig:
     backend_raw = _table(raw.get("session_backend"), "session_backend")
     _keys(backend_raw, {"type", "command"}, "session_backend")
     backend_kind = _string(backend_raw, "type", "session_backend", "tmux")
+    if backend_kind not in {"tmux", "dtach"}:
+        raise ConfigError("session_backend.type must be 'tmux' or 'dtach'")
     backend = SessionBackendConfig(
         kind=backend_kind,
         command=_string(backend_raw, "command", "session_backend", backend_kind),

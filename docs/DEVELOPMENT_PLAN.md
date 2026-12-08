@@ -160,9 +160,9 @@ Implement one milestone at a time, with small commits and executable acceptance 
 **Acceptance:** N2830 pulled commit `0fbbe64a4d595d2aadd073b76e2ce376e2240a17`; targeted invalid-command tests passed (6), SH-10 regression tests passed (62), and full pytest passed (124). This is code-level acceptance only; no sshd/systemd deployment, live target command, MobaXterm, SCP or forwarding acceptance is claimed.
 
 
-### SH-11 — Session Runtime and Transcript Service decoupling — code implemented, N2830 pytest acceptance pending
+### SH-11 — Session Runtime and Transcript Service decoupling — N2830 pytest accepted (132 passed, 2026-12-08)
 
-This milestone separates SSH/session lifecycle from the selected persistent PTY runtime and separates transcript storage/recording from runtime-specific output capture. It prepares the adapter boundary for a future dtach implementation; dtach itself is not part of SH-11.
+This milestone separated SSH/session lifecycle from the selected persistent PTY runtime and transcript storage/recording from runtime-specific output capture. It established the adapter boundary used by the SH-12 dtach implementation.
 
 - **SH-11-01 — SessionRuntime Protocol:** define a backend-neutral runtime lifecycle contract with a generic post-create hook and lifecycle lock. Remove LogSpec and transcript/archive methods from the runtime contract.
 - **SH-11-02 — Session Coordinator:** extract create-once, lazy launch, recorder gate/readiness, attach and archive orchestration from Gateway Shell into SessionCoordinator.
@@ -171,4 +171,17 @@ This milestone separates SSH/session lifecycle from the selected persistent PTY 
 - **SH-11-05 — Tmux compatibility adapter:** split TmuxSessionRuntime from TmuxPTYOutputTap and retain TmuxBackend as a compatibility facade delegating legacy calls to SessionCoordinator.
 - **SH-11-06 — Preserve SH-06:** retain private per-instance storage, RAW/TXT outputs, locking, size/time rotation, retention, readiness/status, EOF finalization, archive recovery, safe clear-history and explicit Ctrl-L behavior. Do not introduce a new resident service or recorder supervisor.
 
-**Acceptance for this delivery:** new protocol/coordinator/tap tests plus all existing runtime, shell, logging and CLI regression tests pass on N2830. The 124-test SH-10 baseline must remain green. Live dtach implementation and runtime-specific acceptance are a later milestone.
+**Acceptance:** N2830 full pytest regression passed (132 passed, 2026-12-08). This confirms the SH-11 decoupling baseline only; live dtach implementation and runtime-specific acceptance are handled by SH-12.
+
+### SH-12 — DtachBackend independent implementation — code and tests added; N2830 acceptance pending
+
+- Implement DtachSessionRuntime as a parallel SessionRuntime adapter. Keep TmuxBackend independently selectable and available for rollback.
+- Use one foreground dtach master per logical session. Keep SSH request classification, inbound authentication, host-key management, outbound SSH construction, Exec forwarding and SFTP routing outside the backend.
+- Attach client PTYs directly to dtach, synchronize terminal size with SIGWINCH, track interactive Attach/Detach, and support multiple clients sharing one PTY.
+- Implement a dedicated output observer using dtach 0.9's client socket protocol with REDRAW_NONE. Pass the byte stream directly to the existing Recorder; do not allocate a second PTY, a second dtach attach process, or an output-pump thread.
+- Pin the observer protocol to dtach 0.9 and reject unvalidated versions.
+- In managed mode, run each dtach master and recorder as separate transient systemd user services, outside the sshd listener cgroup. Require an active user manager and lingering; do not add a permanent Python supervisor.
+- Reuse SessionCoordinator, TranscriptService and SH-06 storage/rotation/finalization. Dtach has no retained scrollback, so archive is storage-only and `--clear-screen` is unsupported.
+- Add tests for runtime lifecycle/rollback, multi-client tracking/detach, raw output bytes, observer protocol, recorder SIGTERM/EOF finalization, systemd service isolation, configuration and environment checks, plus a live dtach integration test when dtach is installed.
+
+**Acceptance:** N2830 focused and full pytest; then manually verify MobaXterm PTY display, Remote Monitoring, resize, disconnect/reattach, multiple clients, long output, transcript capture and explicit termination. Do not switch production config from tmux until this acceptance passes. Backend switching does not migrate sessions; rollback is a config change back to tmux after closing dtach sessions.

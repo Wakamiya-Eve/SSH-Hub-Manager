@@ -44,12 +44,28 @@ Storage primitives in session_log remain the source of truth for private directo
 
 ## Tmux compatibility facade
 
-`TmuxSessionRuntime` implements SessionRuntime. `TmuxPTYOutputTap` implements PTYOutputTap and SessionHistory. `TmuxBackend` composes them with SessionCoordinator and TranscriptService and retains the previous `ensure_session(..., log=...)` and `archive(...)` entry points for existing callers.
+`TmuxSessionRuntime` and `DtachSessionRuntime` implement SessionRuntime. `TmuxPTYOutputTap` and `DtachPTYOutputTap` implement PTYOutputTap. Only TmuxPTYOutputTap implements SessionHistory. Each backend facade composes its runtime and tap with SessionCoordinator and TranscriptService; TmuxBackend retains the previous `ensure_session(..., log=...)` and `archive(...)` entry points for existing callers.
 
 New gateway code uses `backend.coordinator.open_session(...)`; CLI archive/status uses SessionCoordinator/TranscriptService. The compatibility facade must not become the place where new runtime-specific transcript logic is added.
 
-## dtach readiness boundary
+## DtachBackend (SH-12)
 
-SH-11 establishes the interface only; it does not implement dtach. A future dtach adapter must implement SessionRuntime and preserve create-once, attach/detach, termination, health and lifecycle serialization. If it can expose a byte stream from the managed PTY, it can implement PTYOutputTap and reuse TranscriptService without importing tmux or session_log internals. If it cannot clear scrollback, it simply omits SessionHistory; archive-only operation remains available with `--no-clear`.
+SH-12 implements DtachSessionRuntime and DtachPTYOutputTap as parallel adapters. Dtach replaces only the Hub-side persistent PTY runtime. It does not participate in SSH request classification, inbound authentication, host-key management, outbound SSH construction, Exec forwarding or SFTP routing.
 
-A dtach implementation must not add a permanently running polling helper, recorder supervisor or duplicate PTY process merely to satisfy these interfaces. Runtime-specific resource and reconnect behavior must be validated separately before selecting it in production.
+One foreground `dtach -N` master owns each logical session and its PTY. Interactive clients attach through dtach's normal client interface and inherit the sshd-provided PTY. The attach command disables dtach's detach character and suspend handling, and requests `SIGWINCH` redraw/window-size synchronization. Disconnecting a client detaches that client without terminating the master or downstream SSH process. Multiple clients share input/output; the most recent attach/resize controls the shared PTY size.
+
+Dtach does not retain scrollback or reconstruct prior screen contents. MobaXterm retains its own local scrollback. On reattach, the remote application may redraw its current view after receiving SIGWINCH; this is not equivalent to tmux history restoration. Dtach is therefore not a drop-in replacement for tmux's scrollback feature.
+
+## Dtach output observation
+
+Upstream dtach 0.9 sends plain PTY output to attached clients and accepts fixed-size control packets on the client socket. DtachPTYOutputTap opens a dedicated observer connection, sends MSG_ATTACH and MSG_REDRAW/REDRAW_NONE, then passes that socket directly as stdin to the existing Recorder. REDRAW_NONE prevents the observer from changing the interactive clients' window size. It allocates no second PTY, starts no second dtach attach process, and adds no output-pump thread.
+
+The control packet layout is an internal dtach 0.9 protocol, not a documented stable API. The implementation explicitly pins the supported version to 0.9 and rejects other versions until the observer protocol is revalidated. The observer and recorder reuse TranscriptService and the existing SH-06 storage/rotation/finalization implementation.
+
+Because dtach has no retained scrollback, archive is storage-only by default. The CLI rejects `--clear-screen` for dtach. Tmux archive and history-clearing behavior remains unchanged.
+
+## Managed lifetime
+
+In managed mode, each dtach master and each recorder run as separate transient systemd user services, outside the system sshd listener's cgroup. Restarting a listener therefore does not terminate the session or recorder. This requires an active systemd user manager and user lingering for the runtime account. No permanent Python supervisor is introduced.
+
+TmuxBackend remains available as the rollback backend. Backend switching does not migrate or terminate sessions; close sessions before changing the configured backend. Do not switch the production configuration until N2830 pytest and live MobaXterm acceptance pass.

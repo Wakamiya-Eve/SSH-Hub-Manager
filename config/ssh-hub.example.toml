@@ -2,7 +2,7 @@
 # This example intentionally contains no real host addresses, usernames, or keys.
 
 [hub]
-# Set true for independent systemd backend (tmux -N required).
+# Set true for managed systemd mode. Tmux uses a shared server; dtach uses user services and lingering.
 require_backend_service = false
 listen_host = "127.0.0.1"
 state_dir = "~/.local/state/ssh-hub-manager"
@@ -17,6 +17,7 @@ retention_days = 30
 authorized_keys_file = "~/.config/ssh-hub-manager/authorized_keys"
 
 [session_backend]
+# Select "tmux" or "dtach" (dtach 0.9 is currently supported).
 type = "tmux"
 command = "tmux"
 

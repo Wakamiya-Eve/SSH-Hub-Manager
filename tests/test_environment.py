@@ -56,3 +56,40 @@ def test_environment_check_requires_python_311():
     )
     assert not report.ok
     assert "3.11+" in next(item for item in report.checks if item.name == "python").detail
+
+def test_environment_check_accepts_supported_dtach_09():
+    def run(command, **kwargs):
+        if command[-1] == "--version":
+            return subprocess.CompletedProcess(command, 0, "dtach - version 0.9\n", "")
+        return subprocess.CompletedProcess(command, 0, stdout="available\n", stderr="")
+
+    report = check_environment(
+        SessionBackendConfig("dtach", "dtach"),
+        which=lambda name: f"/usr/bin/{name}",
+        run=run,
+        system=lambda: "Linux",
+        python_version=(3, 12),
+    )
+    assert report.ok
+    backend = next(item for item in report.checks if item.name == "session-backend:dtach")
+    assert backend.available
+    assert "0.9" in backend.detail
+
+
+def test_environment_check_rejects_unsupported_dtach_version():
+    def run(command, **kwargs):
+        if command[-1] == "--version":
+            return subprocess.CompletedProcess(command, 0, "dtach - version 1.0\n", "")
+        return subprocess.CompletedProcess(command, 0, stdout="available\n", stderr="")
+
+    report = check_environment(
+        SessionBackendConfig("dtach", "dtach"),
+        which=lambda name: f"/usr/bin/{name}",
+        run=run,
+        system=lambda: "Linux",
+        python_version=(3, 12),
+    )
+    assert not report.ok
+    backend = next(item for item in report.checks if item.name == "session-backend:dtach")
+    assert not backend.available
+    assert "dtach 0.9" in backend.detail

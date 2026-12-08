@@ -12,6 +12,8 @@ import fcntl
 import os
 import re
 import select
+import signal
+import threading
 import stat
 import sys
 import time
@@ -277,8 +279,18 @@ def log_status(spec: LogSpec, name: str) -> tuple[tuple[str, str], ...]:
 
 
 def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
-    """Pipe-pane consumer. EOF archives the remaining bytes."""
+    """Consume a PTY byte stream; EOF or SIGTERM archives remaining bytes."""
     name = directory.parent.name
+    stop_requested = False
+    can_handle_sigterm = threading.current_thread() is threading.main_thread()
+    previous_sigterm = signal.getsignal(signal.SIGTERM) if can_handle_sigterm else None
+
+    def request_stop(_signum, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    if can_handle_sigterm:
+        signal.signal(signal.SIGTERM, request_stop)
     try:
         _private_dir(directory, create=False)
         with _lock(directory):
@@ -286,8 +298,11 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
             _status(directory, "recording")
             _write(directory / "ready", b"ok\n")
         last_maintenance = time.monotonic() - 60
-        while True:
-            ready, _, _ = select.select([fd], [], [], 1)
+        while not stop_requested:
+            try:
+                ready, _, _ = select.select([fd], [], [], 1)
+            except InterruptedError:
+                ready = []
             if ready:
                 data = os.read(fd, 65536)
                 if not data:
@@ -301,13 +316,16 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
         _status(directory, "closed")
         prune(spec, name)
     except (OSError, ValueError, LogError) as exc:
-        # Never emit protocol/terminal output from a logger. Closing the pipe
-        # leaves the interactive pane alive. Status may be unwritable on ENOSPC.
+        # Never emit protocol/terminal output from a logger. Closing the stream
+        # leaves the interactive session alive. Status may be unwritable on ENOSPC.
         try:
             _status(directory, "failed: " + type(exc).__name__)
         except (OSError, LogError):
             pass
         raise
+    finally:
+        if can_handle_sigterm:
+            signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 def run_gate(directory: Path, argv: list[str], *, timeout: float = 15):
