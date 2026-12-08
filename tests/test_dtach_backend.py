@@ -445,9 +445,19 @@ def test_dtach_attach_uses_raw_terminal_options(tmp_path):
     assert fake.attach_argv[3:] == ["-E", "-z", "-r", "winch"]
     backend.terminate("lab")
 
-def test_dtach_runtime_rejects_unvalidated_version(tmp_path):
+@pytest.mark.parametrize(
+    ("returncode", "version_text"),
+    [
+        (0, "dtach - version 1.0\n"),
+        (0, "dtach - version 0.9.1\n"),
+        (0, "dtach - version 0.90\n"),
+        (0, "not a dtach version\n"),
+        (1, "dtach - version 0.9\n"),
+    ],
+)
+def test_dtach_runtime_rejects_unvalidated_version(tmp_path, returncode, version_text):
     def unsupported_version(argv, **kwargs):
-        return subprocess.CompletedProcess(argv, 0, "dtach - version 1.0\n", "")
+        return subprocess.CompletedProcess(argv, returncode, version_text, "")
 
     with pytest.raises(BackendError, match="dtach 0.9 is required"):
         DtachSessionRuntime(

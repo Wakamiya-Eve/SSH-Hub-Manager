@@ -167,7 +167,10 @@ class DtachSessionRuntime:
         except (OSError, subprocess.SubprocessError) as exc:
             raise BackendError(f"cannot query dtach version: {exc}") from exc
         version_text = (version.stdout or "") + (version.stderr or "")
-        if version.returncode or not rf"\bdtach\s+-\s+version\s+{re.escape(DTACH_VERSION)}\b":
+        if version.returncode or not re.search(
+            rf"(?m)^[ \t]*dtach[ \t]+-[ \t]+version[ \t]+{re.escape(DTACH_VERSION)}[ \t]*\r?$",
+            version_text,
+        ):
             raise BackendError(
                 "dtach 0.9 is required (the output observer uses its version-pinned client protocol)"
             )
