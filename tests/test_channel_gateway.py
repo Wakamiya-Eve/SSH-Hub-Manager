@@ -357,6 +357,85 @@ def test_child_environment_preserves_empty_exec_and_channel_metadata(configured,
     assert env["SSH_CLIENT"] == "192.0.2.50 55000 2201"
 
 
+def test_run_sets_ssh_tty_after_allocating_the_pty(
+    configured, monkeypatch, tmp_path
+):
+    _, config, _, _ = configured
+    server = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "Xauthority"
+    )
+
+    class Channel:
+        def get_environment(self):
+            return {}
+
+        def get_agent_path(self):
+            return None
+
+        def get_x11_display(self):
+            return None
+
+        def get_extra_info(self, name):
+            return None
+
+        def write(self, data):
+            pass
+
+        def write_stderr(self, data):
+            pass
+
+        def exit(self, status):
+            self.exit_status = status
+
+        def exit_with_signal(self, signal_name):
+            self.exit_signal = signal_name
+
+    session = gateway.GatewaySSHSession(server)
+    session.channel = Channel()
+    session.kind = "shell"
+    session._pty = True
+    session.term_type = "xterm-256color"
+    session.term_size = (100, 30, 0, 0)
+
+    captured = {}
+
+    class Process:
+        returncode = None
+
+        async def wait(self):
+            self.returncode = 0
+            return 0
+
+    async def fake_create_subprocess_exec(*argv, **kwargs):
+        stdin = kwargs["stdin"]
+        captured["env"] = kwargs["env"]
+        captured["tty_name"] = gateway.os.ttyname(stdin)
+        captured["stdin_isatty"] = gateway.os.isatty(stdin)
+        captured["stdout_isatty"] = gateway.os.isatty(kwargs["stdout"])
+        captured["stderr_isatty"] = gateway.os.isatty(kwargs["stderr"])
+        return Process()
+
+    async def fake_pty_streams(master):
+        reader = asyncio.StreamReader()
+        reader.feed_eof()
+        return reader, FakeWriter()
+
+    monkeypatch.setattr(
+        gateway.asyncio, "create_subprocess_exec", fake_create_subprocess_exec
+    )
+    monkeypatch.setattr(session, "_pty_streams", fake_pty_streams)
+
+    asyncio.run(session._run())
+
+    assert captured["stdin_isatty"] is True
+    assert captured["stdout_isatty"] is True
+    assert captured["stderr_isatty"] is True
+    assert captured["env"]["SSH_TTY"] == captured["tty_name"]
+    assert captured["env"]["SSH_TTY"] == session._tty_name
+    assert captured["env"]["TERM"] == "xterm-256color"
+    assert session.channel.exit_status == 0
+
+
 def test_check_gateway_validates_hub_key_and_target_trust(configured, tmp_path):
     path, _, _, _ = configured
     authorized_keys = tmp_path / "authorized_keys"

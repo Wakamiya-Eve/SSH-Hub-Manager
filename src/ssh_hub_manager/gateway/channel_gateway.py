@@ -811,7 +811,6 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
             self.channel.exit(1)
             return
 
-        env = self._child_environment()
         argv = [
             sys.executable,
             "-m",
@@ -839,6 +838,8 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
                 except (OSError, termios.error, ValueError, IndexError):
                     self._pty_veof = b"\x04"
                 _set_terminal_size(master, self.term_size)
+                # Build the child environment after the PTY slave name is known.
+                env = self._child_environment()
 
                 def acquire_controlling_tty() -> None:
                     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -861,6 +862,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
                 output_tasks.append(asyncio.create_task(self._pump_output(reader)))
             else:
                 self._tty_name = ""
+                env = self._child_environment()
                 self._process = await asyncio.create_subprocess_exec(
                     *argv,
                     stdin=asyncio.subprocess.PIPE,
