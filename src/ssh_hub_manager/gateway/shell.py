@@ -57,8 +57,12 @@ def open_session(config: HubConfig, name: str, *, backend_factory=create_backend
         selected = socket or select_agent(config, name, current)
 
         profile = config.init_profiles[session.init_profile] if session.init_profile else None
-        return build_target_command(config, session.target, mode="shell",
-                                    shell_command=build_profile_command(profile), agent_socket=selected)
+        return build_target_command(
+            config, session.target, mode="shell",
+            shell_command=build_profile_command(profile),
+            agent_socket=selected,
+            x11_forwarding=env.get("SSH_HUB_X11_FORWARDING") == "1",
+        )
 
     log = LogSpec(config.hub.log_dir, config.log_settings) if session.logging else None
     # The coordinator owns creation, recorder readiness and attach ordering.
@@ -70,7 +74,7 @@ def dispatch_shell(config: HubConfig, name: str, *,
                    environ: Mapping[str, str] | None = None,
                    is_terminal: bool | None = None,
                    backend_factory=create_backend) -> int:
-    """Entrypoint for a fixed sshd ForceCommand.
+    """Entrypoint for a fixed SSH gateway dispatcher.
 
     Only permits a real interactive shell/PTY request. The outer dispatcher
     handles SFTP separately; arbitrary exec is never executed locally.

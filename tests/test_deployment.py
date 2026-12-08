@@ -18,14 +18,15 @@ def test_bundle_separates_backend_and_listener(configured, tmp_path):
     config = managed(configured)
     files = render_bundle(config, user="hubuser", host_key=Path("/etc/ssh/key"),
                           python_executable="/opt/hub/bin/python")
-    assert set(files) == {"ssh-hub-backend.service", "ssh-hub-listener@.service", "listeners/test-default.conf"}
+    assert set(files) == {"ssh-hub-backend.service", "ssh-hub-channel-gateway@.service", "enable-gateways.sh"}
     assert "User=hubuser" in files["ssh-hub-backend.service"]
     assert "backend-serve" in files["ssh-hub-backend.service"]
-    assert "Requires=ssh-hub-backend.service" in files["ssh-hub-listener@.service"]
-    assert "Port 2201" in files["listeners/test-default.conf"]
+    assert "Requires=ssh-hub-backend.service" in files["ssh-hub-channel-gateway@.service"]
+    assert "gateway-serve test-default" in files["enable-gateways.sh"]
+    assert "gateway-check %i" in files["ssh-hub-channel-gateway@.service"]
     output = tmp_path / "bundle"
     write_bundle(output, files)
-    assert (output / "listeners/test-default.conf").read_text() == files["listeners/test-default.conf"]
+    assert (output / "enable-gateways.sh").read_text() == files["enable-gateways.sh"]
     with pytest.raises(FileExistsError):
         write_bundle(output, files)
 
@@ -61,14 +62,14 @@ def test_dtach_bundle_uses_per_session_user_services(configured):
         python_executable="/opt/hub/bin/python",
     )
     assert "ssh-hub-backend.service" not in files
-    assert "ssh-hub-listener-dtach@.service" in files
-    assert "ssh-hub-listener@.service" not in files
-    listener = files["ssh-hub-listener-dtach@.service"]
+    assert "ssh-hub-channel-gateway-dtach@.service" in files
+    assert "ssh-hub-channel-gateway@.service" not in files
+    listener = files["ssh-hub-channel-gateway-dtach@.service"]
     assert "backend-ready" in listener
-    assert "--login -u hubuser --" in listener
+    assert "User=hubuser" in listener
     assert "Requires=ssh-hub-backend.service" not in listener
     assert "KillMode=control-group" in listener
-    assert "listeners/test-default.conf" in files
+    assert "gateway-serve test-default" in files["enable-gateways.sh"]
 
 
 def test_dtach_service_dependencies_require_user_manager_and_linger(

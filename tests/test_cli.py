@@ -83,3 +83,27 @@ def test_dtach_archive_rejects_clear_screen(configured, monkeypatch, capsys):
         "--config", str(path), "session-archive", "test-default", "--clear-screen"
     ]) == 1
     assert "no terminal scrollback" in capsys.readouterr().err
+
+
+def test_gateway_check_command(configured, capsys):
+    path, _, _, _ = configured
+    authorized_keys = path.parent / "authorized_keys"
+    authorized_keys.write_text("ssh-ed25519 AAAATEST windows\n", encoding="utf-8")
+    authorized_keys.chmod(0o600)
+    host_key = path.parent / "hub_host_key"
+    host_key.write_text("test-only-private-key", encoding="utf-8")
+    host_key.chmod(0o600)
+
+    raw = path.read_text(encoding="utf-8")
+    raw = raw.replace(
+        'authorized_keys_file = "authorized_keys"',
+        f'authorized_keys_file = "{authorized_keys}"',
+    )
+    raw = raw.replace("logging = true", "logging = true\nlisten_port = 2201")
+    path.write_text(raw, encoding="utf-8")
+
+    assert main([
+        "--config", str(path), "gateway-check", "test-default",
+        "--host-key", str(host_key),
+    ]) == 0
+    assert "native SSH channel gateway prerequisites" in capsys.readouterr().out

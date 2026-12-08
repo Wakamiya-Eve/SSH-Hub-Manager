@@ -1,5 +1,7 @@
 """Render a reviewable deployment bundle without installing system services."""
 
+import importlib.metadata
+import importlib.util
 import os
 import pwd
 import re
@@ -37,13 +39,21 @@ def check_service_dependencies(config):
 
     commands = ["systemctl", "systemd-analyze", "ssh", "ssh-keygen", "ssh-add"]
     if config.session_backend.kind == "dtach":
-        commands.extend(["systemd-run", "loginctl", "runuser"])
+        commands.extend(["systemd-run", "loginctl"])
+
+    try:
+        if importlib.util.find_spec("asyncssh") is None:
+            raise ModuleNotFoundError("asyncssh")
+        version = importlib.metadata.version("asyncssh")
+        version_parts = tuple(int(part) for part in version.split(".")[:2])
+        if not (version_parts >= (2, 24) and version_parts < (3, 0)):
+            problems.append(f"AsyncSSH 2.24+ and <3 is required; found {version}")
+    except (ModuleNotFoundError, importlib.metadata.PackageNotFoundError, ValueError):
+        problems.append("missing AsyncSSH 2.24+; install the project dependencies")
+
     for command in commands:
         if not shutil.which(command):
             problems.append(f"missing {command}")
-    if not (shutil.which("sshd") or Path("/usr/sbin/sshd").is_file()):
-        problems.append("missing sshd")
-
     executable = shutil.which(config.session_backend.command)
     if not executable:
         problems.append(f"missing configured {config.session_backend.kind}: {config.session_backend.command}")
@@ -127,6 +137,13 @@ def check_service_dependencies(config):
 
 
 def render_bundle(config, *, user, host_key, sshd_path="/usr/sbin/sshd", python_executable=None):
+    """Render systemd units for the AsyncSSH channel gateway.
+
+    sshd_path remains an ignored compatibility parameter for older CLI calls.
+    The new listener is an unprivileged AsyncSSH process, not an sshd
+    ForceCommand instance. The legacy gateway-config command remains available
+    for rollback during SH-13 acceptance.
+    """
     if not config.hub.require_backend_service:
         raise GatewayError("systemd deployment requires hub.require_backend_service=true")
     if config.session_backend.kind not in {"tmux", "dtach"}:
@@ -136,7 +153,7 @@ def render_bundle(config, *, user, host_key, sshd_path="/usr/sbin/sshd", python_
 
     python = _safe_path(python_executable or sys.executable)
     cfg = _safe_path(config.source_path)
-    sshd = _safe_path(sshd_path)
+    key = _safe_path(host_key)
     command = f"{python} -m ssh_hub_manager --config {cfg}"
 
     files = {}
@@ -152,44 +169,47 @@ def render_bundle(config, *, user, host_key, sshd_path="/usr/sbin/sshd", python_
             "Requires=ssh-hub-backend.service",
             "After=ssh-hub-backend.service network-online.target",
         ]
-        service_environment = []
+        listener_unit = "ssh-hub-channel-gateway@.service"
         backend_preflight = []
     else:
-        # Each dtach master and its recorder are independent transient user
-        # services, outside the sshd listener's system-service cgroup.
+        # Dtach masters and recorders remain independent transient user
+        # services. The gateway itself runs as the same non-root runtime user.
         unit_dependency = ["After=network-online.target"]
-        service_environment = []
-        runuser = _safe_path(shutil.which("runuser") or "/usr/sbin/runuser")
-        backend_preflight = [f"ExecStartPre={runuser} --login -u {user} -- {command} backend-ready"]
+        listener_unit = "ssh-hub-channel-gateway-dtach@.service"
+        backend_preflight = [f"ExecStartPre={command} backend-ready"]
 
     listener_lines = [
-        "[Unit]", "Description=SSH Hub listener %i",
+        "[Unit]", "Description=SSH Hub native channel gateway %i",
         *unit_dependency,
         "Wants=network-online.target",
         "",
-        "[Service]", "Type=exec", "UMask=0077",
-        *service_environment,
+        "[Service]", "Type=simple", f"User={user}", "UMask=0077",
+        f"ExecStartPre={command} gateway-check %i --host-key {key}",
         *backend_preflight,
-        f"ExecStartPre={sshd} -t -f /etc/ssh-hub-manager/listeners/%i.conf",
-        f"ExecStart={sshd} -D -e -f /etc/ssh-hub-manager/listeners/%i.conf",
+        f"ExecStart={command} gateway-serve %i --host-key {key}",
         "KillMode=control-group", "Restart=on-failure", "RestartSec=3",
+        "TimeoutStopSec=15",
         "", "[Install]", "WantedBy=multi-user.target", "",
     ]
-    listener_unit = (
-        "ssh-hub-listener@.service"
-        if config.session_backend.kind == "tmux"
-        else "ssh-hub-listener-dtach@.service"
-    )
     files[listener_unit] = "\n".join(listener_lines)
 
-    listener_count = 0
-    for name, session in sorted(config.sessions.items()):
-        if session.listen_port is not None and config.targets[session.target].enabled:
-            files[f"listeners/{name}.conf"] = render_listener_config(
-                config, name, user=user, host_key=host_key, python_executable=python)
-            listener_count += 1
-    if listener_count == 0:
+    enabled_sessions = [
+        name for name, session in sorted(config.sessions.items())
+        if session.listen_port is not None and config.targets[session.target].enabled
+    ]
+    if not enabled_sessions:
         raise GatewayError("no enabled sessions with listener ports")
+    template_name = listener_unit.removesuffix(".service")
+    commands = [
+        "#!/bin/sh",
+        "set -eu",
+        *[
+            f"systemctl enable --now {template_name}{name}.service"
+            for name in enabled_sessions
+        ],
+        "",
+    ]
+    files["enable-gateways.sh"] = "\n".join(commands)
     return files
 
 

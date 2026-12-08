@@ -1,3 +1,5 @@
+Note (SH-13): the native SSH channel gateway now handles the frontend SSH transport and session-channel dispatch. The sshd ForceCommand instructions below describe the legacy listener retained for rollback; use CHANNEL_GATEWAY.md for the new deployment path.
+
 # SH-04 shell gateway (manual deployment reference)
 
 Status: code delivered; actual OpenSSH and Windows integration acceptance remains pending. SH-05 adds SFTP, SH-10 forwards generic SSH exec requests, SH-11 decouples runtime/transcript services, and SH-12 adds DtachBackend. See SFTP_GATEWAY.md and DTACH_BACKEND.md.

@@ -1,3 +1,5 @@
+Note (SH-13): the native SSH channel gateway now accepts the frontend SFTP subsystem and dispatches it through the same SH-05 binary relay. The sshd ForceCommand instructions below describe the legacy listener retained for rollback; use CHANNEL_GATEWAY.md for the new deployment path.
+
 # SH-05 native SFTP relay
 
 The generated sshd config declares `Subsystem sftp /bin/false ssh-hub-sftp-v1` and a fixed ForceCommand pointing to gateway-dispatch. sshd passes the configured subsystem command as SSH_ORIGINAL_COMMAND. The dispatcher accepts only that exact marker without a PTY, or the normal interactive shell with a PTY. OpenSSH does not expose an independent trusted subsystem flag here: an exec request containing the exact marker can enter the same restricted SFTP service. Other exec requests are forwarded unchanged to the configured target by SH-10. The marker itself is never evaluated by a Hub-local shell.

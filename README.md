@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 through SH-12 code is implemented. SH-11 passed the N2830 full regression (132 passed); SH-12 code/tests are added, with N2830 pytest and live MobaXterm acceptance pending. No SH-12 deployment acceptance is claimed.
+> Status: SH-00 through SH-13 code is implemented. SH-12 passed its N2830 live dtach test and full pytest (164 passed). SH-13 adds the AsyncSSH channel gateway; N2830 pytest and live Windows/MobaXterm acceptance are pending. No SH-13 deployment acceptance is claimed.
 
 ## SH-01 capabilities
 
@@ -27,7 +27,7 @@ The `SessionRuntime` contract is implemented by parallel `TmuxBackend` and `Dtac
 
 ## SH-04 persistent shell gateway
 
-A logical session can expose an optional `listen_port`, unique within the config. The same target can have separate plain and initialized sessions. The Hub's native OpenSSH server accepts public-key authentication and allocates the PTY; a fixed ForceCommand attaches to the configured persistent backend. The target sees a downstream connection from the Hub, not the Windows endpoint. Tmux provides Hub-side terminal multiplexing; dtach passes the client PTY through without tmux terminal emulation.
+A logical session can expose an optional `listen_port`, unique within the config. The same target can have separate plain and initialized sessions. The legacy listener used native OpenSSH and a fixed ForceCommand. SH-13 replaces the active listener path with the AsyncSSH channel gateway; both paths continue to dispatch into the same persistent backend. The target sees a downstream connection from the Hub, not the Windows endpoint. Tmux provides Hub-side terminal multiplexing; dtach passes the client PTY through without tmux terminal emulation.
 
 Local controls (run as the Hub runtime user):
 
@@ -38,7 +38,7 @@ ssh-hub session-detach n2830-default
 ssh-hub session-close n2830-default
 ```
 
-See [docs/SHELL_GATEWAY.md](docs/SHELL_GATEWAY.md) for manual listener setup, initialization profiles and security boundaries. See [docs/DTACH_BACKEND.md](docs/DTACH_BACKEND.md) for dtach behavior, version constraints and acceptance. SH-05 adds native SFTP to the same logical endpoint; MobaXterm acceptance remains pending.
+See [docs/CHANNEL_GATEWAY.md](docs/CHANNEL_GATEWAY.md) for the current native channel gateway and [docs/SHELL_GATEWAY.md](docs/SHELL_GATEWAY.md) for the retained legacy listener. See [docs/DTACH_BACKEND.md](docs/DTACH_BACKEND.md) for dtach behavior, version constraints and acceptance. SH-05 adds native SFTP to the same logical endpoint; MobaXterm acceptance remains pending.
 
 ## SH-10 SSH Exec forwarding
 
@@ -46,7 +46,7 @@ One-shot SSH exec requests (including Remote Monitoring probes) are forwarded to
 
 ## SH-05 SFTP relay
 
-Regenerate and restart each SH-04 listener to enable the native SFTP subsystem. Shell and SFTP share a configured endpoint and target, but use independent outbound SSH processes. SFTP does not enter tmux and is not recorded in terminal logs. See [docs/SFTP_GATEWAY.md](docs/SFTP_GATEWAY.md) for protocol boundaries and deferred acceptance.
+The SH-13 AsyncSSH listener accepts the SFTP subsystem and dispatches it through the existing SH-05 binary relay. The legacy sshd listener instructions remain for rollback. Shell and SFTP share a configured endpoint and target, but use independent outbound SSH processes. SFTP does not enter tmux and is not recorded in terminal logs. See [docs/SFTP_GATEWAY.md](docs/SFTP_GATEWAY.md) for protocol boundaries and deferred acceptance.
 
 ## SH-06 terminal logging
 
@@ -54,11 +54,15 @@ Managed shell sessions record terminal output when `logging = true`. The recorde
 
 ## SH-07 systemd deployment
 
-See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for bootstrap, reviewable service bundle rendering, firewall and operations. The foreground tmux server is separate from sshd listeners. Managed dtach mode uses per-session transient systemd user services for masters and recorders, outside the listener cgroup; it requires dtach 0.9 and user lingering. Manual mode remains available.
+See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for bootstrap, reviewable service bundle rendering, firewall and operations. The foreground tmux server is separate from the AsyncSSH channel-gateway services. Managed dtach mode uses per-session transient systemd user services for masters and recorders, outside the gateway cgroup; it requires dtach 0.9 and user lingering. Manual mode remains available.
 
 ## SH-08 Windows Agent Forwarding
 
-Select `credential_provider = "windows_agent"` for an agent target. Connect with `ssh -A`; its listener permits agent forwarding only. Live socket references are registered per session, not private keys. Existing downstream shells can be attached without a live agent; new authentication requires one. See [docs/AGENT_FORWARDING.md](docs/AGENT_FORWARDING.md) for refresh and expiry behavior.
+Select `credential_provider = "forwarded_agent"` for an agent target. Connect with `ssh -A`; its listener permits agent forwarding only. Live socket references are registered per session, not private keys. Existing downstream shells can be attached without a live agent; new authentication requires one. See [docs/AGENT_FORWARDING.md](docs/AGENT_FORWARDING.md) for refresh and expiry behavior.
+
+## SH-13 native SSH channel gateway
+
+The active listener uses AsyncSSH to map session, TCP-forwarding and StreamLocal channels to the configured target. Shell still uses SessionCoordinator and the selected tmux/dtach runtime; Exec and SFTP continue to use the existing OpenSSH relays. The gateway supports direct TCP (including -L/-D/-W), reverse TCP (-R), StreamLocal forwarding and untrusted X11 forwarding. Target-side SSH authorization and strict known_hosts verification remain in force. See [docs/CHANNEL_GATEWAY.md](docs/CHANNEL_GATEWAY.md) for the channel matrix, deployment, limitations and acceptance steps.
 
 ## Quick start
 
@@ -110,7 +114,7 @@ See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) and [docs/ARCHITECTURE.
 - The public example config contains aliases only; it does not publish real private-network addresses, usernames, key paths, or credentials.
 - Hub-local keys and forwarded-agent mode are implemented. Each enabled `hub_local` target requires an explicit private `identity_file` and disables ambient SSH-agent use. Agent targets require a live agent socket and may optionally select a public key file. No automatic private-key migration.
 - Host-key checking is mandatory; setting strict_host_key_checking=false is rejected. Unknown or changed target keys must be verified and added by the operator.
-- No database or dashboard is implemented. SH-04 provides a dedicated native sshd shell gateway; SFTP is routed separately; ordinary SSH exec requests are forwarded to the target without local execution.
+- No database or dashboard is implemented. SH-13 provides a dedicated AsyncSSH channel gateway; shell, SFTP and Exec remain separate lifecycles, while TCP and StreamLocal forwarding channels are mapped to the target. The legacy sshd ForceCommand listener remains available for rollback.
 - SFTP subsystem forwarding remains a mandatory core milestone, not replaced by browsing the Hub filesystem.
 
 ## License

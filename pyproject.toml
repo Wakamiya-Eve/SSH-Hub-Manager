@@ -9,7 +9,7 @@ description = "A small persistent SSH/SFTP gateway for Linux hosts"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "UNLICENSED" }
-dependencies = []
+dependencies = ["asyncssh>=2.24,<3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

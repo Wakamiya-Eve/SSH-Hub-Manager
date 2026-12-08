@@ -45,6 +45,7 @@ def relay_exec(
     argv = build_target_command(
         config, session.target, mode="exec", exec_command=command,
         pty=pty, agent_socket=socket,
+        x11_forwarding=env.get("SSH_HUB_X11_FORWARDING") == "1",
     )
     # Inherit sshd's channel descriptors unchanged. No local shell or
     # subprocess pipe is introduced between the two SSH transports.

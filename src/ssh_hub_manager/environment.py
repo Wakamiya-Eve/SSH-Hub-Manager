@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.metadata
+import importlib.util
 import platform
 import shutil
 import subprocess
@@ -42,6 +44,17 @@ def check_environment(
     backend = backend or SessionBackendConfig(kind="tmux", command="tmux")
     platform_name = system()
     version = python_version or (sys.version_info.major, sys.version_info.minor)
+    try:
+        asyncssh_spec = importlib.util.find_spec("asyncssh")
+        if asyncssh_spec is None:
+            raise ModuleNotFoundError("asyncssh")
+        asyncssh_version = importlib.metadata.version("asyncssh")
+        asyncssh_available = True
+        asyncssh_detail = f"AsyncSSH {asyncssh_version}"
+    except (ModuleNotFoundError, importlib.metadata.PackageNotFoundError, ValueError):
+        asyncssh_available = False
+        asyncssh_detail = "AsyncSSH is required for the native SSH channel gateway"
+
     checks: list[DependencyCheck] = [
         DependencyCheck(
             name="linux",
@@ -71,6 +84,15 @@ def check_environment(
             checks.append(DependencyCheck(name, False, True, f"could not execute: {exc}"))
             continue
         checks.append(DependencyCheck(name, True, True, detail[:240]))
+
+    checks.append(
+        DependencyCheck(
+            name="asyncssh",
+            available=asyncssh_available,
+            required=True,
+            detail=asyncssh_detail,
+        )
+    )
 
     backend_executable = which(backend.command)
     if not backend_executable:

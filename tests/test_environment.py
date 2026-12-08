@@ -20,7 +20,7 @@ def test_environment_check_passes_when_linux_dependencies_exist():
     )
     assert report.ok
     assert {item.name for item in report.checks} == {
-        "linux", "python", "ssh", "ssh-keygen", "session-backend:tmux"
+        "linux", "python", "asyncssh", "ssh", "ssh-keygen", "session-backend:tmux"
     }
 
 

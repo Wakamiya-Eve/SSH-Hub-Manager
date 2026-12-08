@@ -12,7 +12,7 @@ This is not transparent TCP forwarding. It is an SSH application-layer gateway t
 
 ### Interactive shell
 
-SH-04 uses one dedicated native OpenSSH sshd listener per configured session port. The listener enforces public-key authentication and invokes the fixed gateway-dispatch command as a non-root runtime account. The dispatcher accepts an interactive PTY shell, an exact non-PTY SFTP marker, an exact agent-refresh command on agent-enabled endpoints, or a generic SSH exec request. Exec commands are forwarded unchanged to the configured target and are never evaluated on the Hub. the configured persistent backend is isolated from SSH request classification. Tmux disables client keybindings that expose Hub-local commands; dtach passes the sshd PTY through without tmux terminal emulation. SH-05 enables SFTP on the same endpoint.
+SH-04 originally used one dedicated native OpenSSH sshd listener per configured session port. SH-13 replaces the active listener path with an AsyncSSH protocol gateway while retaining the legacy sshd renderer for rollback. The gateway enforces public-key authentication and invokes the fixed gateway-dispatch command as a non-root runtime account for shell, Exec and SFTP session channels. Exec commands are forwarded unchanged to the configured target and are never evaluated on the Hub. The configured persistent backend is isolated from SSH request classification. Tmux disables client keybindings that expose Hub-local commands; dtach passes the PTY through without tmux terminal emulation. SH-13 also maps TCP and StreamLocal forwarding channels to the configured target.
 
 1. Client authenticates to the Hub endpoint.
 2. Gateway accepts PTY and shell requests.
@@ -39,6 +39,21 @@ An SSH exec request is a one-shot target operation, not a persistent Session. Th
 The relay must be binary-clean. No text banner, debug output, logging, or shell initialization may be written into the SFTP protocol stream. Diagnostics go to stderr or the Hub's own logs.
 
 This separation is required for MobaXterm's SFTP browser to see the target's real filesystem.
+
+
+### SH-13 SSH forwarding channels
+
+The AsyncSSH server accepts the SSH forwarding request types which can be mapped without changing the Hub's persistence boundary:
+
+- direct-tcpip is tunneled over the lazy target-side SSH connection. Destination name resolution and connection occur on the target. This supports local forwarding, dynamic SOCKS, stdio forwarding and ProxyJump-style channels.
+- tcpip-forward is implemented by asking the target SSH server to create the remote listener. Each accepted target-side connection is opened back to the frontend client as a forwarded-tcpip channel.
+- direct StreamLocal and remote StreamLocal forwarding use the corresponding target-side SSH channel/listener APIs.
+- AsyncSSH owns frontend channel framing, channel windows, backpressure, EOF, half-close and multiplexing. The forwarding bridge does not create local TCP destinations for direct-tcpip requests.
+- The target's own sshd policy governs target-side forwarding. Frontend authorized_keys restrictions are also enforced: no-port-forwarding and permitopen are handled by AsyncSSH; permitlisten is checked by the Hub before creating a target listener.
+- X11 uses the AsyncSSH frontend proxy and a Hub-managed Xauthority file, then starts downstream OpenSSH with untrusted -X forwarding. X11 in a persistent shell is tied to the frontend connection which created that downstream shell.
+- The existing SH-08 agent provider may use the frontend agent socket for Hub-to-target authentication. It does not forward that agent onward from the target shell.
+
+TUN/TAP, GSSAPI, password authentication, arbitrary subsystems and arbitrary Hub-local Exec are not enabled. See CHANNEL_GATEWAY.md for the detailed mapping and acceptance matrix.
 
 ## 3. Authentication and host keys
 
@@ -78,7 +93,7 @@ The tmux implementation is split into `TmuxSessionRuntime` and `TmuxPTYOutputTap
 
 The runtime protocol deliberately contains no LogSpec, log directory, rotation, RAW/TXT export or retention concepts. Both backends reuse the existing SH-06 transcript storage implementation. The dtach observer relies on an internal, version-pinned dtach 0.9 client protocol; other versions are rejected until revalidated.
 
-Managed tmux deployment uses a shared foreground backend service separate from native sshd listener units. Managed dtach deployment instead runs each master and recorder as transient systemd user services, outside the listener cgroup, and requires user lingering. Backend selection remains configuration-driven; target and SSH semantics do not depend on the selected persistence tool.
+Managed tmux deployment uses a shared foreground backend service separate from AsyncSSH channel-gateway units. Managed dtach deployment instead runs each master and recorder as transient systemd user services, outside the gateway cgroup, and requires user lingering. Backend selection remains configuration-driven; target and SSH semantics do not depend on the selected persistence tool.
 
 ## 5. Target and session profiles
 

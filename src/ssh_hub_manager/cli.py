@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import sys
 from pathlib import Path
@@ -56,6 +57,12 @@ def _parser() -> argparse.ArgumentParser:
     group.add_argument("--no-clear", action="store_true", help="archive without clearing terminal history")
     group.add_argument("--clear-screen", action="store_true", help="also send Ctrl-L; only use at an idle shell")
     subparsers.add_parser("session-log-status", help="show recorded instance status").add_argument("session")
+    gateway_check = subparsers.add_parser("gateway-check", help="validate native SSH channel gateway prerequisites")
+    gateway_check.add_argument("session")
+    gateway_check.add_argument("--host-key", type=Path, required=True)
+    gateway_serve = subparsers.add_parser("gateway-serve", help="run the native SSH channel gateway")
+    gateway_serve.add_argument("session")
+    gateway_serve.add_argument("--host-key", type=Path, required=True)
     listener = subparsers.add_parser("gateway-config", help="render dedicated sshd listener config")
     listener.add_argument("session")
     listener.add_argument("--user", required=True, help="non-root Hub runtime account")
@@ -96,6 +103,27 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as exc:
         print(f"[FAIL] config: {exc}", file=sys.stderr)
         return 2
+
+    if args.command == "gateway-check":
+        try:
+            from .gateway.channel_gateway import check_gateway
+            check_gateway(config, args.session, args.host_key)
+            print("[OK] native SSH channel gateway prerequisites")
+            return 0
+        except (GatewayError, OSError, ValueError) as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
+
+    if args.command == "gateway-serve":
+        try:
+            from .gateway.channel_gateway import serve_gateway
+            asyncio.run(serve_gateway(config, args.session, args.host_key))
+            return 0
+        except KeyboardInterrupt:
+            return 0
+        except Exception as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
 
     if args.command == "config-check":
         enabled = sum(1 for target in config.targets.values() if target.enabled)

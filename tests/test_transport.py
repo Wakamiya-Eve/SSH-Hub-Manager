@@ -188,3 +188,32 @@ def test_exec_mode_rejects_invalid_contract(configured, kwargs, match):
     _, config, _, _ = configured
     with pytest.raises(SSHTransportError, match=match):
         build_target_command(config, "test", mode="exec", **kwargs)
+
+
+def test_exec_x11_uses_untrusted_forwarding(configured):
+    _, config, _, _ = configured
+    argv = build_target_command(
+        config, "test", mode="exec", exec_command="xclock", x11_forwarding=True
+    )
+    assert "-X" in argv
+    assert "-Y" not in argv
+    assert argv[-2:] == ["tester@192.0.2.10", "xclock"]
+
+
+def test_shell_x11_uses_untrusted_forwarding(configured):
+    _, config, _, _ = configured
+    argv = build_target_command(config, "test", mode="shell", x11_forwarding=True)
+    assert "-X" in argv
+    assert argv[-1] == "tester@192.0.2.10"
+
+
+@pytest.mark.parametrize("mode,kwargs", [
+    ("preflight", {"x11_forwarding": True}),
+    ("sftp", {"x11_forwarding": True}),
+    ("sftp", {"x11_forwarding": True}),
+    ("exec", {"exec_command": "id", "x11_forwarding": 1}),
+])
+def test_x11_contract_is_limited_to_boolean_shell_or_exec(configured, mode, kwargs):
+    _, config, _, _ = configured
+    with pytest.raises(SSHTransportError, match="X11 forwarding"):
+        build_target_command(config, "test", mode=mode, **kwargs)

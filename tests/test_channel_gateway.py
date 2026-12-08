@@ -1,0 +1,414 @@
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from ssh_hub_manager.config import load_config
+from ssh_hub_manager.gateway import channel_gateway as gateway
+
+
+class FakeWriter:
+    def __init__(self):
+        self.data = bytearray()
+        self.eof = False
+        self.closed = False
+
+    def write(self, data):
+        self.data.extend(data)
+
+    async def drain(self):
+        return None
+
+    def write_eof(self):
+        self.eof = True
+
+    def close(self):
+        self.closed = True
+
+    async def wait_closed(self):
+        return None
+
+
+class FakeListener:
+    def __init__(self, port=4555):
+        self.port = port
+        self.closed = False
+
+    def get_port(self):
+        return self.port
+
+    def close(self):
+        self.closed = True
+
+
+class FakeConnection:
+    def __init__(self, *, allowed=True, options=None):
+        self.allowed = allowed
+        self.options = options or {}
+        self.opened = []
+
+    def check_key_permission(self, permission):
+        return self.allowed
+
+    def get_key_option(self, name):
+        return self.options.get(name)
+
+    def get_agent_path(self):
+        return None
+
+    async def open_connection(self, *args, **kwargs):
+        self.opened.append((args, kwargs))
+        reader = asyncio.StreamReader()
+        reader.feed_eof()
+        return reader, FakeWriter()
+
+    async def open_unix_connection(self, *args, **kwargs):
+        self.opened.append((args, kwargs))
+        reader = asyncio.StreamReader()
+        reader.feed_eof()
+        return reader, FakeWriter()
+
+
+def test_hub_local_target_connection_options_are_explicit(configured):
+    _, config, key, known_hosts = configured
+    options = gateway.build_target_connection_options(config, "test-default")
+    assert options["host"] == "192.0.2.10"
+    assert options["port"] == 22
+    assert options["username"] == "tester"
+    assert options["client_keys"] == [str(key)]
+    assert options["agent_path"] is None
+    assert options["known_hosts"] == str(known_hosts)
+    assert options["config"] is None
+    assert options["preferred_auth"] == ["publickey"]
+    assert options["password_auth"] is False
+    assert options["kbdint_auth"] is False
+    assert options["gss_auth"] is False
+    assert options["gss_kex"] is False
+    assert options["host_based_auth"] is False
+    assert options["agent_forwarding"] is False
+
+
+def test_forwarded_agent_options_use_only_the_registered_socket(
+    configured, monkeypatch, tmp_path
+):
+    path, config, key, known_hosts = configured
+    raw = path.read_text(encoding="utf-8")
+    raw = raw.replace(
+        '[credentials.providers.hub_local]\ntype = "hub_local"',
+        '[credentials.providers.forwarded]\ntype = "forwarded_agent"',
+    )
+    raw = raw.replace(
+        'credential_provider = "hub_local"',
+        'credential_provider = "forwarded"',
+    )
+    public_key = path.parent / "id_ed25519.pub"
+    public_key.write_text("ssh-ed25519 AAAATEST hub-agent\n", encoding="utf-8")
+    public_key.chmod(0o644)
+    raw = raw.replace(f'identity_file = "{key}"', f'identity_file = "{public_key}"')
+    path.write_text(raw, encoding="utf-8")
+    config = load_config(path)
+
+    class Provider:
+        def ssh_options(self, target):
+            assert target.identity_file == public_key
+            return ()
+
+    monkeypatch.setattr(gateway, "select_agent", lambda *_: str(tmp_path / "agent.sock"))
+    monkeypatch.setattr(gateway, "create_credential_provider", lambda *_args, **_kwargs: Provider())
+    options = gateway.build_target_connection_options(
+        config, "test-default", frontend_agent_socket=None
+    )
+    assert options["client_keys"] == []
+    assert options["agent_path"] == str(tmp_path / "agent.sock")
+    assert options["agent_identities"] == [str(public_key)]
+    assert options["known_hosts"] == str(known_hosts)
+
+
+@pytest.mark.parametrize(
+    "options,host,port,expected",
+    [
+        ({}, "127.0.0.1", 8080, True),
+        ({"permitlisten": ["localhost:8080"]}, "", 8080, True),
+        ({"permitlisten": ["localhost:8080"]}, "127.0.0.1", 8080, False),
+        ({"permitlisten": ["*:8080"]}, "0.0.0.0", 8080, True),
+        ({"permitlisten": ["[::1]:8080"]}, "::1", 8080, True),
+        ({"permitlisten": ["localhost:8080"]}, "localhost", 8081, False),
+        ({"permitlisten": ["localhost:8080"]}, "localhost", 0, False),
+    ],
+)
+def test_permitlisten_patterns(options, host, port, expected):
+    assert gateway._permit_listen(FakeConnection(options=options), host, port) is expected
+
+
+def test_no_port_forwarding_blocks_direct_and_remote_requests(configured):
+    _, config, _, _ = configured
+
+    async def run():
+        server = gateway.GatewaySSHServer(config, "test-default", "hubuser", Path("/tmp/xauth"))
+        server.connection = FakeConnection(allowed=False)
+        assert await server.connection_requested("127.0.0.1", 80, "127.0.0.1", 50000) is False
+        assert await server.unix_connection_requested("/run/test.sock") is False
+        assert await server.server_requested("localhost", 8080) is False
+        assert await server.unix_server_requested("/run/remote.sock") is False
+
+    asyncio.run(run())
+
+
+def test_direct_tcp_and_streamlocal_channels_reuse_target_connection(configured):
+    _, config, _, _ = configured
+    target = object()
+
+    async def run():
+        server = gateway.GatewaySSHServer(config, "test-default", "hubuser", Path("/tmp/xauth"))
+
+        async def get_target():
+            return target
+
+        server._get_target_connection = get_target
+        server.connection = FakeConnection()
+        assert await server.connection_requested("host.internal", 443, "127.0.0.1", 50000) is target
+        assert await server.unix_connection_requested("/run/service.sock") is target
+
+    asyncio.run(run())
+
+
+def test_remote_tcp_forward_is_created_on_target_and_forwarded_back(configured):
+    _, config, _, _ = configured
+
+    class FakeTarget:
+        def __init__(self):
+            self.factory = None
+            self.args = None
+            self.listener = FakeListener(4666)
+
+        async def start_server(self, factory, host, port, *, encoding=None):
+            self.factory = factory
+            self.args = (host, port, encoding)
+            return self.listener
+
+    async def run():
+        server = gateway.GatewaySSHServer(config, "test-default", "hubuser", Path("/tmp/xauth"))
+        front = FakeConnection()
+        target = FakeTarget()
+        server.connection = front
+
+        async def get_target():
+            return target
+
+        server._get_target_connection = get_target
+        result = await server.server_requested("", 0)
+        assert result is target.listener
+        assert target.args == ("", 0, None)
+
+        handler = target.factory("198.51.100.7", 51000)
+        incoming_reader = asyncio.StreamReader()
+        incoming_reader.feed_data(b"from-target")
+        incoming_reader.feed_eof()
+        incoming_writer = FakeWriter()
+        await handler(incoming_reader, incoming_writer)
+
+        assert front.opened
+        args, kwargs = front.opened[0]
+        assert args == ("", 4666, "198.51.100.7", 51000)
+        assert kwargs == {"encoding": None}
+        assert incoming_writer.closed
+
+    asyncio.run(run())
+
+
+def test_remote_streamlocal_forward_is_created_on_target(configured):
+    _, config, _, _ = configured
+
+    class FakeTarget:
+        def __init__(self):
+            self.factory = None
+            self.path = None
+            self.listener = FakeListener()
+
+        async def start_unix_server(self, factory, path, *, encoding=None):
+            self.factory = factory
+            self.path = (path, encoding)
+            return self.listener
+
+    async def run():
+        server = gateway.GatewaySSHServer(config, "test-default", "hubuser", Path("/tmp/xauth"))
+        front = FakeConnection()
+        target = FakeTarget()
+        server.connection = front
+
+        async def get_target():
+            return target
+
+        server._get_target_connection = get_target
+        result = await server.unix_server_requested("/run/remote.sock")
+        assert result is target.listener
+        assert target.path == ("/run/remote.sock", None)
+
+        handler = target.factory()
+        incoming_reader = asyncio.StreamReader()
+        incoming_reader.feed_data(b"unix-data")
+        incoming_reader.feed_eof()
+        incoming_writer = FakeWriter()
+        await handler(incoming_reader, incoming_writer)
+
+        assert front.opened
+        assert front.opened[0][0] == ("/run/remote.sock",)
+        assert front.opened[0][1] == {"encoding": None}
+        assert incoming_writer.closed
+
+    asyncio.run(run())
+
+
+def test_bridge_streams_preserves_raw_bytes_and_half_closes():
+    async def run():
+        left_reader = asyncio.StreamReader()
+        right_reader = asyncio.StreamReader()
+        left_reader.feed_data(b"\x00left\xff")
+        left_reader.feed_eof()
+        right_reader.feed_data(b"right\x00")
+        right_reader.feed_eof()
+        left_writer = FakeWriter()
+        right_writer = FakeWriter()
+
+        await gateway._bridge_streams(
+            left_reader, left_writer, right_reader, right_writer
+        )
+
+        assert left_writer.data == b"right\x00"
+        assert right_writer.data == b"\x00left\xff"
+        assert left_writer.eof and right_writer.eof
+        assert left_writer.closed and right_writer.closed
+
+    asyncio.run(run())
+
+
+def test_session_request_dispatch_accepts_only_shell_exec_and_sftp(configured, tmp_path):
+    _, config, _, _ = configured
+    server = gateway.GatewaySSHServer(config, "test-default", "hubuser", tmp_path / "Xauthority")
+
+    session = server.session_requested()
+    assert isinstance(session, gateway.GatewaySSHSession)
+    assert session.pty_requested("xterm-256color", (120, 40, 0, 0), {})
+    assert session.shell_requested() is True
+
+    no_pty = server.session_requested()
+    assert no_pty.shell_requested() is False
+
+    sftp = server.session_requested()
+    assert sftp.subsystem_requested("sftp") is True
+
+    other = server.session_requested()
+    assert other.subsystem_requested("exec") is False
+
+    pty_sftp = server.session_requested()
+    assert pty_sftp.pty_requested("xterm", (80, 24, 0, 0), {})
+    assert pty_sftp.subsystem_requested("sftp") is False
+
+
+def test_child_environment_preserves_empty_exec_and_channel_metadata(configured, tmp_path):
+    _, config, _, _ = configured
+    server = gateway.GatewaySSHServer(config, "test-default", "hubuser", tmp_path / "Xauthority")
+
+    class Channel:
+        def get_environment(self):
+            return {"LANG": "zh_CN.UTF-8", "UNTRUSTED": "ignored"}
+
+        def get_agent_path(self):
+            return "/tmp/agent.sock"
+
+        def get_x11_display(self):
+            return "localhost:10.0"
+
+        def get_extra_info(self, name):
+            return {
+                "peername": ("192.0.2.50", 55000),
+                "sockname": ("192.0.2.1", 2201),
+            }.get(name)
+
+    session = gateway.GatewaySSHSession(server)
+    session.channel = Channel()
+    session.kind = "exec"
+    session.command = ""
+    session._pty = True
+    session.term_type = "xterm-256color"
+    session._tty_name = "/dev/pts/8"
+
+    env = session._child_environment()
+    assert env["SSH_ORIGINAL_COMMAND"] == ""
+    assert env["SSH_TTY"] == "/dev/pts/8"
+    assert env["TERM"] == "xterm-256color"
+    assert env["LANG"] == "zh_CN.UTF-8"
+    assert "UNTRUSTED" not in env
+    assert env["SSH_AUTH_SOCK"] == "/tmp/agent.sock"
+    assert env["DISPLAY"] == "localhost:10.0"
+    assert env["XAUTHORITY"] == str(tmp_path / "Xauthority")
+    assert env["SSH_HUB_X11_FORWARDING"] == "1"
+    assert env["SSH_CONNECTION"] == "192.0.2.50 55000 192.0.2.1 2201"
+    assert env["SSH_CLIENT"] == "192.0.2.50 55000 2201"
+
+
+def test_check_gateway_validates_hub_key_and_target_trust(configured, tmp_path):
+    path, _, _, _ = configured
+    authorized_keys = tmp_path / "authorized_keys"
+    authorized_keys.write_text("ssh-ed25519 AAAATEST windows\n", encoding="utf-8")
+    authorized_keys.chmod(0o600)
+    host_key = tmp_path / "hub_host_key"
+    host_key.write_text("test-only-private-key", encoding="utf-8")
+    host_key.chmod(0o600)
+
+    raw = path.read_text(encoding="utf-8")
+    raw = raw.replace(
+        'authorized_keys_file = "authorized_keys"',
+        f'authorized_keys_file = "{authorized_keys}"',
+    )
+    raw = raw.replace("logging = true", "logging = true\nlisten_port = 2201")
+    path.write_text(raw, encoding="utf-8")
+    config = load_config(path)
+
+    gateway.check_gateway(config, "test-default", host_key)
+
+    host_key.chmod(0o644)
+    with pytest.raises(gateway.GatewayError, match="mode 0600"):
+        gateway.check_gateway(config, "test-default", host_key)
+
+
+def test_target_ssh_connection_is_lazy_cached_and_closed(
+    configured, monkeypatch
+):
+    _, config, _, _ = configured
+    calls = []
+
+    class TargetConnection:
+        def __init__(self):
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+
+    target = TargetConnection()
+
+    async def fake_connect(**kwargs):
+        calls.append(kwargs)
+        return target
+
+    monkeypatch.setattr(gateway, "build_target_connection_options", lambda *_args, **_kwargs: {"host": "target"})
+    monkeypatch.setattr(gateway.asyncssh, "connect", fake_connect)
+
+    async def run():
+        server = gateway.GatewaySSHServer(config, "test-default", "hubuser", Path("/tmp/xauth"))
+        server.connection = FakeConnection()
+        first = await server._get_target_connection()
+        second = await server._get_target_connection()
+        assert first is target
+        assert second is target
+        assert len(calls) == 1
+        server.connection_lost(None)
+        assert target.closed
+
+    asyncio.run(run())

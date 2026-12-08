@@ -1,3 +1,5 @@
+> SH-13 deployment note: the active listener path is now the unprivileged AsyncSSH channel gateway. The sshd/ForceCommand commands below describe the legacy rollback deployment and must not be used for the new SH-13 listener. For current install, service names, host-key permissions and enablement, follow CHANNEL_GATEWAY.md. Do not run both listeners on the same address and port.
+
 # SH-07 systemd deployment
 
 Code delivered; actual installation and service acceptance deferred to SH-09. The commands in the Debian example below describe the tmux managed-service layout; dtach managed mode uses transient systemd user services as described in the SH-12 section.

@@ -1,0 +1,928 @@
+"""AsyncSSH protocol gateway for native SSH channel semantics.
+
+The Hub terminates the frontend SSH transport. Session channels are dispatched
+through the existing fixed gateway entrypoint; forwarding channels are mapped
+to an independently authenticated SSH connection to the configured target.
+Persistent PTY ownership remains in SessionCoordinator/SessionRuntime.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import fnmatch
+import fcntl
+import ipaddress
+import os
+import pty
+import pwd
+import signal
+import stat
+import struct
+import sys
+import termios
+from pathlib import Path
+from typing import Any
+
+import asyncssh
+
+from ..agent import select_agent, uses_agent
+from ..credentials import (
+    CredentialProviderError,
+    create_credential_provider,
+)
+from ..models import HubConfig
+from ..transport import SSHTransportError, validate_known_hosts_file
+from .shell import GatewayError, resolve_session
+from .sftp import SFTP_COMMAND
+
+
+def _secure_file(path: Path, label: str, *, private: bool = False) -> None:
+    """Require a regular, readable file with a trusted owner and safe mode."""
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise GatewayError(f"{label} is unavailable: {path}") from exc
+    if not stat.S_ISREG(info.st_mode) or not os.access(path, os.R_OK):
+        raise GatewayError(f"{label} must be a readable regular file (not a symlink)")
+    try:
+        parent = path.parent.lstat()
+    except OSError as exc:
+        raise GatewayError(f"{label} parent directory is unavailable") from exc
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid not in {0, os.geteuid()} or parent.st_mode & 0o022:
+        raise GatewayError(f"{label} parent directory must be trusted and not group/world writable")
+    if private:
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise GatewayError(
+                f"{label} must be owned by the Hub runtime user and have mode 0600 or stricter"
+            )
+    elif info.st_uid not in {0, os.geteuid()} or info.st_mode & 0o022:
+        raise GatewayError(
+            f"{label} must be root/runtime-owned and not group/world writable"
+        )
+
+
+def _secure_directory(path: Path, label: str) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        info = path.lstat()
+    except OSError as exc:
+        raise GatewayError(f"{label} is unavailable: {path}") from exc
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise GatewayError(
+            f"{label} must be a private directory owned by the Hub runtime user"
+        )
+
+
+def check_gateway(config: HubConfig, name: str, host_key: Path) -> None:
+    """Validate listener, host-key, client-key and target trust prerequisites."""
+    session = resolve_session(config, name)
+    if session.listen_port is None or not 1024 <= session.listen_port <= 65535:
+        raise GatewayError("channel gateway requires a listen_port between 1024 and 65535")
+    try:
+        address = ipaddress.ip_address(config.hub.listen_host)
+    except ValueError as exc:
+        raise GatewayError("hub.listen_host must be an explicit IP address") from exc
+    if address.is_unspecified or address.is_multicast:
+        raise GatewayError("channel gateway must bind a specific unicast or loopback IP")
+    _secure_file(Path(host_key), "Hub SSH host private key", private=True)
+    _secure_file(config.client_auth.authorized_keys_file, "frontend authorized_keys")
+    target = config.targets[session.target]
+    try:
+        validate_known_hosts_file(target.known_hosts_file or config.known_hosts_file)
+    except SSHTransportError as exc:
+        raise GatewayError(str(exc)) from exc
+
+
+def build_target_connection_options(
+    config: HubConfig,
+    name: str,
+    *,
+    frontend_agent_socket: str | None = None,
+) -> dict[str, Any]:
+    """Build strict AsyncSSH client options for target-side forwarding channels."""
+    session = resolve_session(config, name)
+    target = config.targets[session.target]
+    try:
+        provider_config = config.credential_providers[target.credential_provider]
+        if provider_config.kind == "forwarded_agent":
+            agent_path = select_agent(config, name, frontend_agent_socket)
+            provider = create_credential_provider(
+                provider_config.kind, agent_socket=agent_path
+            )
+            provider.ssh_options(target)
+            client_keys: list[str] = []
+            agent_identities = (
+                [str(target.identity_file)] if target.identity_file is not None else None
+            )
+        elif provider_config.kind == "hub_local":
+            provider = create_credential_provider(provider_config.kind)
+            provider.ssh_options(target)
+            agent_path = None
+            client_keys = [str(target.identity_file)] if target.identity_file is not None else []
+            agent_identities = None
+        else:
+            raise GatewayError("unsupported target credential provider")
+
+        known_hosts = validate_known_hosts_file(
+            target.known_hosts_file or config.known_hosts_file
+        )
+    except (KeyError, CredentialProviderError, SSHTransportError, OSError) as exc:
+        raise GatewayError(str(exc)) from exc
+
+    return {
+        "host": target.host,
+        "port": target.port,
+        "username": target.user,
+        "client_keys": client_keys,
+        "agent_path": agent_path,
+        "agent_identities": agent_identities,
+        "known_hosts": str(known_hosts),
+        "config": None,
+        "preferred_auth": ["publickey"],
+        "public_key_auth": True,
+        "password_auth": False,
+        "kbdint_auth": False,
+        "gss_auth": False,
+        "gss_kex": False,
+        "host_based_auth": False,
+        "connect_timeout": target.connect_timeout,
+        "login_timeout": target.connect_timeout,
+        "keepalive_interval": 30,
+        "keepalive_count_max": 3,
+        "tcp_keepalive": True,
+        "encoding": None,
+        # The agent is used only for Hub -> target authentication. It is not
+        # forwarded a second time from the target to another SSH endpoint.
+        "agent_forwarding": False,
+        "x11_forwarding": False,
+    }
+
+
+def _permit_listen(connection: Any, listen_host: str, listen_port: int) -> bool:
+    """Enforce authorized_keys permitlisten restrictions.
+
+    AsyncSSH enforces no-port-forwarding and permitopen. permitlisten is exposed
+    as a generic key option, so this gateway enforces it before asking the
+    configured target to create the remote listener.
+    """
+    permitted = connection.get_key_option("permitlisten")
+    if not permitted:
+        return True
+    if isinstance(permitted, str):
+        permitted = [permitted]
+    requested_host = listen_host or "localhost"
+
+    for item in permitted:
+        if not isinstance(item, str):
+            continue
+        value = item.strip()
+        if value == "*":
+            return True
+        if value.startswith("[") and "]:" in value:
+            host_pattern, port_pattern = value[1:].rsplit("]:", 1)
+        elif ":" in value:
+            host_pattern, port_pattern = value.rsplit(":", 1)
+        else:
+            host_pattern, port_pattern = "", value
+
+        try:
+            port_matches = port_pattern == "*" or int(port_pattern) == listen_port
+        except ValueError:
+            port_matches = False
+
+        if not port_matches:
+            continue
+        if not host_pattern:
+            host_matches = requested_host.casefold() == "localhost"
+        elif host_pattern == "*":
+            host_matches = True
+        else:
+            host_matches = fnmatch.fnmatchcase(
+                requested_host.casefold(), host_pattern.casefold()
+            )
+        if host_matches:
+            return True
+    return False
+
+
+async def _copy_stream(reader: Any, writer: Any) -> None:
+    """Copy raw bytes and propagate a half-close where the protocol supports it."""
+    while True:
+        data = await reader.read(65536)
+        if not data:
+            break
+        writer.write(data)
+        await writer.drain()
+
+    write_eof = getattr(writer, "write_eof", None)
+    if write_eof is not None:
+        try:
+            write_eof()
+            await writer.drain()
+            return
+        except (OSError, asyncssh.Error, RuntimeError):
+            pass
+    writer.close()
+
+
+async def _bridge_streams(
+    left_reader: Any, left_writer: Any, right_reader: Any, right_writer: Any
+) -> None:
+    """Bridge both directions with bounded stream buffers and EOF propagation."""
+    tasks = (
+        asyncio.create_task(_copy_stream(left_reader, right_writer)),
+        asyncio.create_task(_copy_stream(right_reader, left_writer)),
+    )
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for writer in (left_writer, right_writer):
+            try:
+                writer.close()
+            except (OSError, AttributeError):
+                pass
+        for writer in (left_writer, right_writer):
+            wait_closed = getattr(writer, "wait_closed", None)
+            if wait_closed is not None:
+                try:
+                    await wait_closed()
+                except (OSError, asyncssh.Error, RuntimeError):
+                    pass
+
+
+class GatewaySSHServer(asyncssh.SSHServer):
+    """One frontend SSH transport with a lazy target-side SSH transport."""
+
+    def __init__(self, config: HubConfig, session_name: str, allowed_user: str, xauth_path: Path):
+        self.config = config
+        self.session_name = session_name
+        self.allowed_user = allowed_user
+        self.xauth_path = xauth_path
+        self.connection: Any = None
+        self._username: str | None = None
+        self._target_connection: Any = None
+        self._connect_lock = asyncio.Lock()
+        self._listeners: list[Any] = []
+        self._closed = False
+
+    def connection_made(self, connection: Any) -> None:
+        self.connection = connection
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self._closed = True
+        for listener in self._listeners:
+            try:
+                listener.close()
+            except (OSError, asyncssh.Error):
+                pass
+        self._listeners.clear()
+        if self._target_connection is not None:
+            self._target_connection.close()
+            self._target_connection = None
+
+    def begin_auth(self, username: str) -> bool:
+        self._username = username
+        return True
+
+    def public_key_auth_supported(self) -> bool:
+        return self._username == self.allowed_user
+
+    def session_requested(self) -> Any:
+        # A key-level forced command would bypass the fixed gateway dispatcher.
+        # Refuse it rather than silently executing an unexpected Hub command.
+        if self.connection is not None and self.connection.get_key_option("command") is not None:
+            return False
+        return GatewaySSHSession(self)
+
+    async def _get_target_connection(self) -> Any:
+        if self._closed or self.connection is None:
+            raise asyncssh.ChannelOpenError(
+                asyncssh.OPEN_CONNECT_FAILED, "Hub SSH connection is closing"
+            )
+        if (
+            self._target_connection is not None
+            and not self._target_connection.is_closed()
+        ):
+            return self._target_connection
+
+        async with self._connect_lock:
+            if (
+                self._target_connection is not None
+                and not self._target_connection.is_closed()
+            ):
+                return self._target_connection
+
+            try:
+                options = build_target_connection_options(
+                    self.config,
+                    self.session_name,
+                    frontend_agent_socket=self.connection.get_agent_path(),
+                )
+                target_connection = await asyncssh.connect(**options)
+            except (OSError, asyncssh.Error, GatewayError) as exc:
+                raise asyncssh.ChannelOpenError(
+                    asyncssh.OPEN_CONNECT_FAILED,
+                    "configured target SSH connection failed",
+                ) from exc
+
+            if self._closed:
+                target_connection.close()
+                raise asyncssh.ChannelOpenError(
+                    asyncssh.OPEN_CONNECT_FAILED, "Hub SSH connection closed during setup"
+                )
+            self._target_connection = target_connection
+            return target_connection
+
+    async def connection_requested(
+        self, dest_host: str, dest_port: int, orig_host: str, orig_port: int
+    ) -> Any:
+        # AsyncSSH tunnels this direct-tcpip channel over the target connection.
+        # Destination DNS and TCP connection therefore happen on the target.
+        if self.connection is None or not self.connection.check_key_permission("port-forwarding"):
+            return False
+        return await self._get_target_connection()
+
+    async def unix_connection_requested(self, dest_path: str) -> Any:
+        # direct-streamlocal@openssh.com maps to the target's Unix socket.
+        if self.connection is None or not self.connection.check_key_permission("port-forwarding"):
+            return False
+        return await self._get_target_connection()
+
+    async def server_requested(self, listen_host: str, listen_port: int) -> Any:
+        """Map frontend tcpip-forward requests to a target-side remote listener."""
+        if (
+            self._closed
+            or self.connection is None
+            or not self.connection.check_key_permission("port-forwarding")
+            or not _permit_listen(self.connection, listen_host, listen_port)
+        ):
+            return False
+
+        try:
+            target = await self._get_target_connection()
+            listener_ref: dict[str, Any] = {}
+            listener_ready = asyncio.Event()
+
+            def handler_factory(orig_host: str, orig_port: int):
+                async def handler(reader: Any, writer: Any) -> None:
+                    await listener_ready.wait()
+                    listener = listener_ref.get("listener")
+                    if listener is None or self._closed or self.connection is None:
+                        writer.close()
+                        return
+                    try:
+                        client_reader, client_writer = await self.connection.open_connection(
+                            listen_host,
+                            listener.get_port(),
+                            orig_host,
+                            orig_port,
+                            encoding=None,
+                        )
+                        await _bridge_streams(
+                            reader, writer, client_reader, client_writer
+                        )
+                    except (OSError, asyncssh.Error):
+                        writer.close()
+                return handler
+
+            listener = await target.start_server(
+                handler_factory, listen_host, listen_port, encoding=None
+            )
+            if listener is None:
+                return False
+            listener_ref["listener"] = listener
+            listener_ready.set()
+            if self._closed:
+                listener.close()
+                return False
+            self._listeners.append(listener)
+            return listener
+        except (OSError, asyncssh.Error, GatewayError):
+            return False
+
+    async def unix_server_requested(self, listen_path: str) -> Any:
+        """Map frontend streamlocal-forward requests to a target-side listener."""
+        if (
+            self._closed
+            or self.connection is None
+            or not self.connection.check_key_permission("port-forwarding")
+        ):
+            return False
+
+        try:
+            target = await self._get_target_connection()
+
+            def handler_factory():
+                async def handler(reader: Any, writer: Any) -> None:
+                    if self._closed or self.connection is None:
+                        writer.close()
+                        return
+                    try:
+                        client_reader, client_writer = await self.connection.open_unix_connection(
+                            listen_path, encoding=None
+                        )
+                        await _bridge_streams(
+                            reader, writer, client_reader, client_writer
+                        )
+                    except (OSError, asyncssh.Error):
+                        writer.close()
+                return handler
+
+            listener = await target.start_unix_server(
+                handler_factory, listen_path, encoding=None
+            )
+            if listener is None:
+                return False
+            if self._closed:
+                listener.close()
+                return False
+            self._listeners.append(listener)
+            return listener
+        except (OSError, asyncssh.Error, GatewayError):
+            return False
+
+
+_TERM_FLAG_MODES = {
+    30: (0, "IGNPAR"), 31: (0, "PARMRK"), 32: (0, "INPCK"),
+    33: (0, "ISTRIP"), 34: (0, "INLCR"), 35: (0, "IGNCR"),
+    36: (0, "ICRNL"), 38: (0, "IXON"), 39: (0, "IXANY"),
+    40: (0, "IXOFF"), 41: (0, "IMAXBEL"), 42: (0, "IUTF8"),
+    50: (3, "ISIG"), 51: (3, "ICANON"), 53: (3, "ECHO"),
+    54: (3, "ECHOE"), 55: (3, "ECHOK"), 56: (3, "ECHONL"),
+    57: (3, "NOFLSH"), 58: (3, "TOSTOP"), 59: (3, "IEXTEN"),
+    60: (3, "ECHOCTL"), 61: (3, "ECHOKE"), 62: (3, "PENDIN"),
+    70: (1, "OPOST"), 72: (1, "ONLCR"), 73: (1, "OCRNL"),
+    74: (1, "ONOCR"), 75: (1, "ONLRET"), 90: (2, "CS7"),
+    91: (2, "CS8"), 92: (2, "PARENB"), 93: (2, "PARODD"),
+}
+_TERM_CC_MODES = {
+    1: "VINTR", 2: "VQUIT", 3: "VERASE", 4: "VKILL", 5: "VEOF",
+    6: "VEOL", 7: "VEOL2", 8: "VSTART", 9: "VSTOP", 10: "VSUSP",
+    12: "VREPRINT", 13: "VWERASE", 14: "VLNEXT", 15: "VFLUSH",
+    16: "VSWTC", 17: "VSTATUS", 18: "VDISCARD",
+}
+
+
+def _apply_terminal_modes(fd: int, modes: dict[int, int]) -> None:
+    if not modes:
+        return
+    try:
+        attrs = termios.tcgetattr(fd)
+        for opcode, (index, name) in _TERM_FLAG_MODES.items():
+            if opcode not in modes or not hasattr(termios, name):
+                continue
+            flag = getattr(termios, name)
+            if modes[opcode]:
+                attrs[index] |= flag
+            else:
+                attrs[index] &= ~flag
+        for opcode, name in _TERM_CC_MODES.items():
+            if opcode not in modes or not hasattr(termios, name):
+                continue
+            index = getattr(termios, name)
+            attrs[6][index] = bytes([modes[opcode] & 0xFF])
+        for opcode, index in ((128, 4), (129, 5)):
+            if opcode in modes:
+                speed = getattr(termios, f"B{modes[opcode]}", None)
+                if speed is not None:
+                    attrs[index] = speed
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    except (OSError, termios.error, ValueError):
+        # An unsupported individual terminal mode must not reject the PTY.
+        pass
+
+
+def _set_terminal_size(fd: int, size: tuple[int, int, int, int]) -> None:
+    width, height, pixwidth, pixheight = size
+    try:
+        fcntl.ioctl(
+            fd,
+            termios.TIOCSWINSZ,
+            struct.pack("HHHH", height, width, pixheight, pixwidth),
+        )
+    except OSError:
+        pass
+
+
+class GatewaySSHSession(asyncssh.SSHServerSession):
+    """Byte-preserving session-channel bridge to the fixed gateway dispatcher."""
+
+    def __init__(self, gateway: GatewaySSHServer):
+        self.gateway = gateway
+        self.channel: Any = None
+        self.kind: str | None = None
+        self.command: str | None = None
+        self.term_type: str | None = None
+        self.term_size = (80, 24, 0, 0)
+        self.term_modes: dict[int, int] = {}
+        self._pty = False
+        self._process: asyncio.subprocess.Process | None = None
+        self._pty_master: int | None = None
+        self._pty_reader_transport: Any = None
+        self._pty_writer_transport: Any = None
+        self._input: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._queued_bytes = 0
+        self._read_paused = False
+        self._writable = asyncio.Event()
+        self._writable.set()
+        self._closed = False
+        self._eof = False
+        self._task: asyncio.Task | None = None
+        self._termination_lock = asyncio.Lock()
+        self._tty_name = ""
+        self._pty_veof = b"\x04"
+
+    def connection_made(self, channel: Any) -> None:
+        self.channel = channel
+
+    def pty_requested(
+        self,
+        term_type: str,
+        term_size: tuple[int, int, int, int],
+        term_modes: dict[int, int],
+    ) -> bool:
+        self._pty = True
+        self.term_type = term_type
+        self.term_size = term_size
+        self.term_modes = dict(term_modes)
+        return True
+
+    def shell_requested(self) -> bool:
+        self.kind = "shell"
+        return self._pty
+
+    def exec_requested(self, command: str) -> bool:
+        self.kind = "exec"
+        self.command = command
+        return True
+
+    def subsystem_requested(self, subsystem: str) -> bool:
+        if subsystem != "sftp" or self._pty:
+            return False
+        self.kind = "sftp"
+        return True
+
+    def session_started(self) -> None:
+        self._task = asyncio.create_task(self._run())
+
+    def data_received(self, data: bytes, datatype: int | None) -> None:
+        if self._closed or self._eof:
+            return
+        self._input.put_nowait(data)
+        self._queued_bytes += len(data)
+        if self._queued_bytes > 1024 * 1024 and not self._read_paused:
+            self.channel.pause_reading()
+            self._read_paused = True
+
+    def eof_received(self) -> bool:
+        if not self._eof:
+            self._eof = True
+            self._input.put_nowait(None)
+        # Keep the channel half-open so output and the final exit status can
+        # still flow after client stdin EOF.
+        return True
+
+    def terminal_size_changed(
+        self, width: int, height: int, pixwidth: int, pixheight: int
+    ) -> None:
+        self.term_size = (width, height, pixwidth, pixheight)
+        if self._pty_master is not None:
+            _set_terminal_size(self._pty_master, self.term_size)
+            if self._process is not None:
+                try:
+                    os.killpg(self._process.pid, signal.SIGWINCH)
+                except ProcessLookupError:
+                    pass
+
+    def signal_received(self, signal_name: str) -> None:
+        if self._process is None:
+            return
+        sig = getattr(signal, f"SIG{signal_name}", None)
+        if sig is not None:
+            try:
+                os.killpg(self._process.pid, sig)
+            except ProcessLookupError:
+                pass
+
+    def break_received(self, msec: int) -> bool:
+        if self._process is None:
+            return False
+        try:
+            os.killpg(self._process.pid, signal.SIGINT)
+        except ProcessLookupError:
+            pass
+        return True
+
+    def pause_writing(self) -> None:
+        self._writable.clear()
+
+    def resume_writing(self) -> None:
+        self._writable.set()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        self._closed = True
+        self._writable.set()
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+        self._input.put_nowait(None)
+        if self._process is not None and self._process.returncode is None:
+            asyncio.create_task(self._terminate_process())
+
+    def _child_environment(self) -> dict[str, str]:
+        env = os.environ.copy()
+        for key, value in self.channel.get_environment().items():
+            if key == "LANG" or key.startswith("LC_"):
+                env[key] = value
+
+        if self._pty:
+            env["SSH_TTY"] = self._tty_name
+            env["TERM"] = self.term_type or "xterm"
+        else:
+            env.pop("SSH_TTY", None)
+            env.pop("TERM", None)
+
+        if self.kind == "exec":
+            # Empty command is meaningful and must remain distinguishable from shell.
+            env["SSH_ORIGINAL_COMMAND"] = self.command if self.command is not None else ""
+        elif self.kind == "sftp":
+            env["SSH_ORIGINAL_COMMAND"] = SFTP_COMMAND
+        else:
+            env.pop("SSH_ORIGINAL_COMMAND", None)
+
+        agent_path = self.channel.get_agent_path()
+        if agent_path:
+            env["SSH_AUTH_SOCK"] = agent_path
+        else:
+            env.pop("SSH_AUTH_SOCK", None)
+
+        display = self.channel.get_x11_display()
+        if display:
+            env["DISPLAY"] = display
+            env["XAUTHORITY"] = str(self.gateway.xauth_path)
+            env["SSH_HUB_X11_FORWARDING"] = "1"
+        else:
+            env.pop("DISPLAY", None)
+            env.pop("XAUTHORITY", None)
+            env.pop("SSH_HUB_X11_FORWARDING", None)
+
+        peer = self.channel.get_extra_info("peername")
+        local = self.channel.get_extra_info("sockname")
+        if isinstance(peer, tuple) and isinstance(local, tuple):
+            env["SSH_CONNECTION"] = f"{peer[0]} {peer[1]} {local[0]} {local[1]}"
+            env["SSH_CLIENT"] = f"{peer[0]} {peer[1]} {local[1]}"
+        return env
+
+    async def _pty_streams(self, master: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        loop = asyncio.get_running_loop()
+        read_pipe = os.fdopen(os.dup(master), "rb", buffering=0)
+        reader = asyncio.StreamReader()
+        reader_protocol = asyncio.StreamReaderProtocol(reader)
+        read_transport, _ = await loop.connect_read_pipe(
+            lambda: reader_protocol, read_pipe
+        )
+
+        write_pipe = os.fdopen(os.dup(master), "wb", buffering=0)
+        write_protocol_factory = lambda: asyncio.streams.FlowControlMixin(loop=loop)
+        write_transport, write_protocol = await loop.connect_write_pipe(
+            write_protocol_factory, write_pipe
+        )
+        writer = asyncio.StreamWriter(write_transport, write_protocol, None, loop)
+        self._pty_reader_transport = read_transport
+        self._pty_writer_transport = write_transport
+        return reader, writer
+
+    async def _pump_input(self, writer: Any, *, is_pty: bool) -> None:
+        try:
+            while True:
+                data = await self._input.get()
+                if data is None:
+                    if self.kind == "shell":
+                        # Disconnect/EOF detaches the dtach/tmux client. It must
+                        # not inject Ctrl-D into the persistent remote shell.
+                        await self._terminate_process()
+                    elif is_pty:
+                        # For one-shot PTY Exec, preserve normal terminal EOF.
+                        writer.write(self._pty_veof)
+                        await writer.drain()
+                    else:
+                        writer.close()
+                        try:
+                            await writer.wait_closed()
+                        except (OSError, RuntimeError):
+                            pass
+                    return
+
+                writer.write(data)
+                await writer.drain()
+                self._queued_bytes = max(0, self._queued_bytes - len(data))
+                if self._read_paused and self._queued_bytes < 256 * 1024:
+                    self.channel.resume_reading()
+                    self._read_paused = False
+        except (BrokenPipeError, ConnectionResetError, OSError, asyncssh.Error):
+            return
+
+    async def _pump_output(self, reader: Any, *, stderr: bool = False) -> None:
+        while True:
+            try:
+                data = await reader.read(65536)
+            except OSError:
+                # PTY master returns EIO when its slave side exits.
+                return
+            if not data:
+                return
+            await self._writable.wait()
+            if self._closed:
+                return
+            if stderr:
+                self.channel.write_stderr(data)
+            else:
+                self.channel.write(data)
+
+    async def _run(self) -> None:
+        if self.kind is None:
+            self.channel.write_stderr(b"unsupported SSH session request\n")
+            self.channel.exit(127)
+            return
+        if self.kind == "shell" and not self._pty:
+            self.channel.write_stderr(b"an SSH PTY is required for a persistent shell\n")
+            self.channel.exit(1)
+            return
+
+        env = self._child_environment()
+        argv = [
+            sys.executable,
+            "-m",
+            "ssh_hub_manager",
+            "--config",
+            str(self.gateway.config.source_path),
+            "gateway-dispatch",
+            self.gateway.session_name,
+        ]
+        input_task: asyncio.Task | None = None
+        output_tasks: list[asyncio.Task] = []
+        slave = -1
+
+        try:
+            if self._pty:
+                master, slave = pty.openpty()
+                self._pty_master = master
+                self._tty_name = os.ttyname(slave)
+                _apply_terminal_modes(slave, self.term_modes)
+                try:
+                    cc = termios.tcgetattr(slave)[6]
+                    self._pty_veof = cc[termios.VEOF]
+                    if isinstance(self._pty_veof, int):
+                        self._pty_veof = bytes([self._pty_veof & 0xFF])
+                except (OSError, termios.error, ValueError, IndexError):
+                    self._pty_veof = b"\x04"
+                _set_terminal_size(master, self.term_size)
+
+                def acquire_controlling_tty() -> None:
+                    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+                self._process = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdin=slave,
+                    stdout=slave,
+                    stderr=slave,
+                    env=env,
+                    start_new_session=True,
+                    preexec_fn=acquire_controlling_tty,
+                )
+                os.close(slave)
+                slave = -1
+                reader, writer = await self._pty_streams(master)
+                input_task = asyncio.create_task(
+                    self._pump_input(writer, is_pty=True)
+                )
+                output_tasks.append(asyncio.create_task(self._pump_output(reader)))
+            else:
+                self._tty_name = ""
+                self._process = await asyncio.create_subprocess_exec(
+                    *argv,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                    start_new_session=True,
+                )
+                input_task = asyncio.create_task(
+                    self._pump_input(self._process.stdin, is_pty=False)
+                )
+                output_tasks.extend([
+                    asyncio.create_task(self._pump_output(self._process.stdout)),
+                    asyncio.create_task(self._pump_output(self._process.stderr, stderr=True)),
+                ])
+
+            returncode = await self._process.wait()
+            await asyncio.gather(*output_tasks, return_exceptions=True)
+            if input_task is not None and not input_task.done():
+                input_task.cancel()
+            if input_task is not None:
+                await asyncio.gather(input_task, return_exceptions=True)
+
+            if not self._closed:
+                if returncode < 0:
+                    signame = signal.Signals(-returncode).name.removeprefix("SIG")
+                    self.channel.exit_with_signal(signame)
+                else:
+                    self.channel.exit(returncode)
+        except asyncio.CancelledError:
+            await self._terminate_process()
+            raise
+        except (OSError, asyncio.SubprocessError, asyncssh.Error) as exc:
+            if not self._closed:
+                self.channel.write_stderr(
+                    f"SSH Hub channel dispatch failed: {exc}\n".encode(
+                        "utf-8", errors="replace"
+                    )
+                )
+                self.channel.exit(255)
+        finally:
+            if slave >= 0:
+                try:
+                    os.close(slave)
+                except OSError:
+                    pass
+            if input_task is not None and not input_task.done():
+                input_task.cancel()
+            for task in output_tasks:
+                if not task.done():
+                    task.cancel()
+            pending = ([input_task] if input_task is not None else []) + output_tasks
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            for transport in (self._pty_reader_transport, self._pty_writer_transport):
+                if transport is not None:
+                    transport.close()
+            if self._pty_master is not None:
+                try:
+                    os.close(self._pty_master)
+                except OSError:
+                    pass
+                self._pty_master = None
+
+    async def _terminate_process(self) -> None:
+        async with self._termination_lock:
+            process = self._process
+            if process is None or process.returncode is not None:
+                return
+            try:
+                os.killpg(process.pid, signal.SIGHUP)
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(process.wait(), timeout=2)
+            except asyncio.TimeoutError:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=2)
+                except asyncio.TimeoutError:
+                    pass
+
+
+async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:
+    """Run one target-specific AsyncSSH listener in the foreground."""
+    check_gateway(config, name, host_key)
+    session = resolve_session(config, name)
+    _secure_directory(config.hub.state_dir, "Hub state directory")
+    xauth_dir = config.hub.state_dir / "xauth"
+    _secure_directory(xauth_dir, "Xauthority directory")
+    xauth_path = xauth_dir / f"{name}.Xauthority"
+    allowed_user = pwd.getpwuid(os.geteuid()).pw_name
+
+    listener = await asyncssh.listen(
+        config.hub.listen_host,
+        session.listen_port,
+        server_factory=lambda: GatewaySSHServer(
+            config, name, allowed_user, xauth_path
+        ),
+        server_host_keys=[str(host_key)],
+        authorized_client_keys=str(config.client_auth.authorized_keys_file),
+        public_key_auth=True,
+        password_auth=False,
+        kbdint_auth=False,
+        gss_auth=False,
+        gss_kex=False,
+        host_based_auth=False,
+        allow_pty=True,
+        agent_forwarding=uses_agent(config, name),
+        x11_forwarding=True,
+        x11_auth_path=str(xauth_path),
+        accept_env=["LANG", "LC_*"],
+        encoding=None,
+        line_editor=False,
+        login_timeout=60,
+        rdns_lookup=False,
+    )
+    try:
+        await listener.wait_closed()
+    finally:
+        listener.close()
+        await listener.wait_closed()
