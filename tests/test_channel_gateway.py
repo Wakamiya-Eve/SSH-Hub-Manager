@@ -495,3 +495,49 @@ def test_break_request_sends_terminal_break_not_sigint(configured, tmp_path, mon
     session._pty_master = 42
     assert session.break_received(500) is True
     assert calls == [(42, 0)]
+
+
+def test_restrict_authorized_key_disables_pty_forwarding_agent_and_x11(
+    configured, tmp_path
+):
+    _, config, _, _ = configured
+    server = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "Xauthority"
+    )
+    server.connection = FakeConnection(options={"restrict": True})
+
+    async def run():
+        assert await server.connection_requested(
+            "127.0.0.1", 80, "127.0.0.1", 50000
+        ) is False
+        assert await server.unix_connection_requested("/run/test.sock") is False
+        assert await server.server_requested("localhost", 8080) is False
+        assert await server.unix_server_requested("/run/remote.sock") is False
+
+    asyncio.run(run())
+
+    session = server.session_requested()
+    assert session.pty_requested("xterm", (80, 24, 0, 0), {}) is False
+
+    class Channel:
+        def get_environment(self):
+            return {}
+
+        def get_agent_path(self):
+            return "/tmp/agent.sock"
+
+        def get_x11_display(self):
+            return "localhost:10.0"
+
+        def get_extra_info(self, name):
+            return None
+
+    session.channel = Channel()
+    session.kind = "exec"
+    session.command = "id"
+    env = session._child_environment()
+    assert "SSH_AUTH_SOCK" not in env
+    assert env["SSH_HUB_AGENT_DISABLED"] == "1"
+    assert "DISPLAY" not in env
+    assert "XAUTHORITY" not in env
+    assert "SSH_HUB_X11_FORWARDING" not in env

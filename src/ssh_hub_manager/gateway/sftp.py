@@ -21,7 +21,10 @@ SFTP_COMMAND = "/bin/false ssh-hub-sftp-v1"
 def relay_sftp(config: HubConfig, name: str, *, exec_process=os.execvp, environ=None) -> int:
     session = resolve_session(config, name)
     env = os.environ if environ is None else environ
-    socket = select_agent(config, name, env.get("SSH_AUTH_SOCK"))
+    socket = (
+        None if env.get("SSH_HUB_AGENT_DISABLED") == "1"
+        else select_agent(config, name, env.get("SSH_AUTH_SOCK"))
+    )
     argv = build_target_command(config, session.target, mode="sftp", agent_socket=socket)
     # Replace the forced-command process. Descriptors 0/1/2 are inherited
     # unchanged; EOF, backpressure and exit status belong to OpenSSH/sshd.

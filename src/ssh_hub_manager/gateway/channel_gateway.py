@@ -158,6 +158,11 @@ def build_target_connection_options(
     }
 
 
+def _key_is_restricted(connection: Any) -> bool:
+    """Interpret OpenSSH's compact 'restrict' authorized_keys option."""
+    return bool(connection.get_key_option("restrict"))
+
+
 def _permit_listen(connection: Any, listen_host: str, listen_port: int) -> bool:
     """Enforce authorized_keys permitlisten restrictions.
 
@@ -376,13 +381,21 @@ class GatewaySSHServer(asyncssh.SSHServer):
     ) -> Any:
         # AsyncSSH tunnels this direct-tcpip channel over the target connection.
         # Destination DNS and TCP connection therefore happen on the target.
-        if self.connection is None or not self.connection.check_key_permission("port-forwarding"):
+        if (
+            self.connection is None
+            or _key_is_restricted(self.connection)
+            or not self.connection.check_key_permission("port-forwarding")
+        ):
             return False
         return await self._get_target_connection()
 
     async def unix_connection_requested(self, dest_path: str) -> Any:
         # direct-streamlocal@openssh.com maps to the target's Unix socket.
-        if self.connection is None or not self.connection.check_key_permission("port-forwarding"):
+        if (
+            self.connection is None
+            or _key_is_restricted(self.connection)
+            or not self.connection.check_key_permission("port-forwarding")
+        ):
             return False
         return await self._get_target_connection()
 
@@ -391,6 +404,7 @@ class GatewaySSHServer(asyncssh.SSHServer):
         if (
             self._closed
             or self.connection is None
+            or _key_is_restricted(self.connection)
             or not self.connection.check_key_permission("port-forwarding")
             or not _permit_listen(self.connection, listen_host, listen_port)
         ):
@@ -443,6 +457,7 @@ class GatewaySSHServer(asyncssh.SSHServer):
         if (
             self._closed
             or self.connection is None
+            or _key_is_restricted(self.connection)
             or not self.connection.check_key_permission("port-forwarding")
         ):
             return False
@@ -579,6 +594,8 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         term_size: tuple[int, int, int, int],
         term_modes: dict[int, int],
     ) -> bool:
+        if self.gateway.connection is not None and _key_is_restricted(self.gateway.connection):
+            return False
         self._pty = True
         self.term_type = term_type
         self.term_size = term_size
@@ -687,13 +704,21 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         else:
             env.pop("SSH_ORIGINAL_COMMAND", None)
 
-        agent_path = self.channel.get_agent_path()
+        restricted = (
+            self.gateway.connection is not None
+            and _key_is_restricted(self.gateway.connection)
+        )
+        agent_path = None if restricted else self.channel.get_agent_path()
+        if restricted:
+            env["SSH_HUB_AGENT_DISABLED"] = "1"
+        else:
+            env.pop("SSH_HUB_AGENT_DISABLED", None)
         if agent_path:
             env["SSH_AUTH_SOCK"] = agent_path
         else:
             env.pop("SSH_AUTH_SOCK", None)
 
-        display = self.channel.get_x11_display()
+        display = None if restricted else self.channel.get_x11_display()
         if display:
             env["DISPLAY"] = display
             env["XAUTHORITY"] = str(self.gateway.xauth_path)

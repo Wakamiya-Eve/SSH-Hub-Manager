@@ -44,7 +44,8 @@ def open_session(config: HubConfig, name: str, *, backend_factory=create_backend
     # already authenticated shell. New connections fail closed in launch().
     socket = None
     refresh_error = None
-    if current and uses_agent(config, name):
+    agent_disabled = env.get("SSH_HUB_AGENT_DISABLED") == "1"
+    if current and uses_agent(config, name) and not agent_disabled:
         try:
             socket = refresh_agent(config, name, current)
         except (CredentialProviderError, OSError) as exc:
@@ -54,7 +55,9 @@ def open_session(config: HubConfig, name: str, *, backend_factory=create_backend
     def launch() -> list[str]:
         if refresh_error is not None:
             raise GatewayError(str(refresh_error))
-        selected = socket or select_agent(config, name, current)
+        if agent_disabled and uses_agent(config, name):
+            raise GatewayError("forwarded agent use is disabled by frontend key restrictions")
+        selected = None if agent_disabled else (socket or select_agent(config, name, current))
 
         profile = config.init_profiles[session.init_profile] if session.init_profile else None
         return build_target_command(

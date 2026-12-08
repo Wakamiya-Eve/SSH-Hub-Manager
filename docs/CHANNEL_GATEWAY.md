@@ -32,7 +32,7 @@ ssh -L, ssh -D, ssh -W and ProxyJump-style direct channels use direct-tcpip. Dyn
 
 - Frontend authentication is public-key-only. The configured Hub host key and frontend authorized_keys are independent of target credentials.
 - AsyncSSH enforces frontend authorized-key restrictions such as no-port-forwarding, no-agent-forwarding, no-X11-forwarding, no-pty and permitopen.
-- AsyncSSH exposes permitlisten as a generic key option; SH-13 checks it before creating target-side remote listeners.
+- AsyncSSH exposes permitlisten as a generic key option; SH-13 checks it before creating target-side remote listeners. The OpenSSH restrict key option is also honored: it suppresses PTY, TCP/StreamLocal forwarding, agent/X11 exposure, and use of any previously registered forwarded-agent socket. Session-level forced-command key/certificate options are rejected rather than allowed to bypass the fixed dispatcher.
 - The target connection uses the configured credential provider and the managed known_hosts file. Host-key checking remains strict; no automatic acceptance or update is performed.
 - Direct and remote forwarding are not silently redirected to Hub-local destinations. Destination DNS/TCP and remote listener creation are performed by the configured target SSH server, so target-side AllowTcpForwarding, PermitOpen, PermitListen, AllowStreamLocalForwarding and account policy remain authoritative.
 - The Hub does not grant TUN/TAP devices or arbitrary local command execution. TUN/TAP (ssh -w) remains unsupported because it requires a separate privileged network-device and routing design.

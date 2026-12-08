@@ -41,7 +41,10 @@ def relay_exec(
         raise SSHTransportError("session target is disabled")
 
     env = os.environ if environ is None else environ
-    socket = select_agent(config, name, env.get("SSH_AUTH_SOCK"))
+    socket = (
+        None if env.get("SSH_HUB_AGENT_DISABLED") == "1"
+        else select_agent(config, name, env.get("SSH_AUTH_SOCK"))
+    )
     argv = build_target_command(
         config, session.target, mode="exec", exec_command=command,
         pty=pty, agent_socket=socket,
