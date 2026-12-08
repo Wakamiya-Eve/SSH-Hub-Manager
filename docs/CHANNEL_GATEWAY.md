@@ -41,7 +41,7 @@ ssh -L, ssh -D, ssh -W and ProxyJump-style direct channels use direct-tcpip. Dyn
 
 - One inbound SSH transport can carry multiple session and forwarding channels. AsyncSSH owns channel framing, SSH window flow control and channel request parsing.
 - The target-side SSH connection for forwarding channels is created lazily and cached for the lifetime of that inbound frontend connection.
-- When the frontend transport closes, the target connection and any target-side remote listeners are closed. A persistent shell is not terminated: the session runtime remains the PTY owner and a later frontend connection can attach again.
+- When the frontend transport closes, the target connection and any target-side remote listeners are closed. If the target-side forwarding transport dies unexpectedly, the gateway closes the frontend transport rather than leaving remote-forward state appearing healthy. A persistent shell is not terminated: the session runtime remains the PTY owner and a later frontend connection can attach again.
 - SFTP and Exec remain one-shot channels and do not create or attach a persistent session.
 - The existing forwarded-agent reference remains a session-scoped credential-provider facility. No private key is copied to the Hub.
 

@@ -239,6 +239,7 @@ async def _bridge_streams(
         for task in tasks:
             if not task.done():
                 task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         for writer in (left_writer, right_writer):
             try:
                 writer.close()
@@ -264,6 +265,7 @@ class GatewaySSHServer(asyncssh.SSHServer):
         self.connection: Any = None
         self._username: str | None = None
         self._target_connection: Any = None
+        self._target_monitor_task: asyncio.Task | None = None
         self._connect_lock = asyncio.Lock()
         self._listeners: list[Any] = []
         self._closed = False
@@ -279,6 +281,13 @@ class GatewaySSHServer(asyncssh.SSHServer):
             except (OSError, asyncssh.Error):
                 pass
         self._listeners.clear()
+        if (
+            self._target_monitor_task is not None
+            and self._target_monitor_task is not asyncio.current_task()
+            and not self._target_monitor_task.done()
+        ):
+            self._target_monitor_task.cancel()
+        self._target_monitor_task = None
         if self._target_connection is not None:
             self._target_connection.close()
             self._target_connection = None
@@ -293,8 +302,11 @@ class GatewaySSHServer(asyncssh.SSHServer):
     def session_requested(self) -> Any:
         # A key-level forced command would bypass the fixed gateway dispatcher.
         # Refuse it rather than silently executing an unexpected Hub command.
-        if self.connection is not None and self.connection.get_key_option("command") is not None:
-            return False
+        if self.connection is not None:
+            if self.connection.get_key_option("command") is not None:
+                return False
+            if self.connection.get_certificate_option("force-command") is not None:
+                return False
         return GatewaySSHSession(self)
 
     async def _get_target_connection(self) -> Any:
@@ -314,6 +326,10 @@ class GatewaySSHServer(asyncssh.SSHServer):
                 and not self._target_connection.is_closed()
             ):
                 return self._target_connection
+            if self._target_monitor_task is not None and not self._target_monitor_task.done():
+                self._target_monitor_task.cancel()
+            self._target_monitor_task = None
+            self._target_connection = None
 
             try:
                 options = build_target_connection_options(
@@ -334,7 +350,26 @@ class GatewaySSHServer(asyncssh.SSHServer):
                     asyncssh.OPEN_CONNECT_FAILED, "Hub SSH connection closed during setup"
                 )
             self._target_connection = target_connection
+            self._target_monitor_task = asyncio.create_task(
+                self._monitor_target_connection(target_connection)
+            )
             return target_connection
+
+    async def _monitor_target_connection(self, target_connection: Any) -> None:
+        try:
+            await target_connection.wait_closed()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+        if not self._closed and self._target_connection is target_connection:
+            self._target_connection = None
+            if self._target_monitor_task is asyncio.current_task():
+                self._target_monitor_task = None
+            if self.connection is not None:
+                # A frontend connection must not appear healthy after its
+                # target-side forwarding transport has disappeared.
+                self.connection.close()
 
     async def connection_requested(
         self, dest_host: str, dest_port: int, orig_host: str, orig_port: int
@@ -448,19 +483,19 @@ class GatewaySSHServer(asyncssh.SSHServer):
 _TERM_FLAG_MODES = {
     30: (0, "IGNPAR"), 31: (0, "PARMRK"), 32: (0, "INPCK"),
     33: (0, "ISTRIP"), 34: (0, "INLCR"), 35: (0, "IGNCR"),
-    36: (0, "ICRNL"), 38: (0, "IXON"), 39: (0, "IXANY"),
+    36: (0, "ICRNL"), 37: (0, "IUCLC"), 38: (0, "IXON"), 39: (0, "IXANY"),
     40: (0, "IXOFF"), 41: (0, "IMAXBEL"), 42: (0, "IUTF8"),
     50: (3, "ISIG"), 51: (3, "ICANON"), 53: (3, "ECHO"),
     54: (3, "ECHOE"), 55: (3, "ECHOK"), 56: (3, "ECHONL"),
-    57: (3, "NOFLSH"), 58: (3, "TOSTOP"), 59: (3, "IEXTEN"),
+    52: (3, "XCASE"), 57: (3, "NOFLSH"), 58: (3, "TOSTOP"), 59: (3, "IEXTEN"),
     60: (3, "ECHOCTL"), 61: (3, "ECHOKE"), 62: (3, "PENDIN"),
     70: (1, "OPOST"), 72: (1, "ONLCR"), 73: (1, "OCRNL"),
-    74: (1, "ONOCR"), 75: (1, "ONLRET"), 90: (2, "CS7"),
+    71: (1, "OLCUC"), 74: (1, "ONOCR"), 75: (1, "ONLRET"), 90: (2, "CS7"),
     91: (2, "CS8"), 92: (2, "PARENB"), 93: (2, "PARODD"),
 }
 _TERM_CC_MODES = {
     1: "VINTR", 2: "VQUIT", 3: "VERASE", 4: "VKILL", 5: "VEOF",
-    6: "VEOL", 7: "VEOL2", 8: "VSTART", 9: "VSTOP", 10: "VSUSP",
+    6: "VEOL", 7: "VEOL2", 8: "VSTART", 9: "VSTOP", 10: "VSUSP", 11: "VDSUSP",
     12: "VREPRINT", 13: "VWERASE", 14: "VLNEXT", 15: "VFLUSH",
     16: "VSWTC", 17: "VSTATUS", 18: "VDISCARD",
 }
@@ -608,12 +643,12 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
                 pass
 
     def break_received(self, msec: int) -> bool:
-        if self._process is None:
+        if self._pty_master is None:
             return False
         try:
-            os.killpg(self._process.pid, signal.SIGINT)
-        except ProcessLookupError:
-            pass
+            termios.tcsendbreak(self._pty_master, 0)
+        except (OSError, termios.error):
+            return False
         return True
 
     def pause_writing(self) -> None:

@@ -49,12 +49,19 @@ class FakeConnection:
         self.allowed = allowed
         self.options = options or {}
         self.opened = []
+        self.closed = False
 
     def check_key_permission(self, permission):
         return self.allowed
 
     def get_key_option(self, name):
         return self.options.get(name)
+
+    def get_certificate_option(self, name):
+        return None
+
+    def close(self):
+        self.closed = True
 
     def get_agent_path(self):
         return None
@@ -384,12 +391,17 @@ def test_target_ssh_connection_is_lazy_cached_and_closed(
     class TargetConnection:
         def __init__(self):
             self.closed = False
+            self.closed_event = asyncio.Event()
 
         def is_closed(self):
             return self.closed
 
         def close(self):
             self.closed = True
+            self.closed_event.set()
+
+        async def wait_closed(self):
+            await self.closed_event.wait()
 
     target = TargetConnection()
 
@@ -412,3 +424,74 @@ def test_target_ssh_connection_is_lazy_cached_and_closed(
         assert target.closed
 
     asyncio.run(run())
+
+
+def test_target_transport_loss_closes_frontend_connection(configured, monkeypatch):
+    _, config, _, _ = configured
+    target = None
+
+    class TargetConnection:
+        def __init__(self):
+            self.closed_event = asyncio.Event()
+            self.closed = False
+
+        def is_closed(self):
+            return self.closed
+
+        def close(self):
+            self.closed = True
+            self.closed_event.set()
+
+        async def wait_closed(self):
+            await self.closed_event.wait()
+
+    async def fake_connect(**kwargs):
+        return target
+
+    monkeypatch.setattr(
+        gateway, "build_target_connection_options",
+        lambda *_args, **_kwargs: {"host": "target"},
+    )
+    monkeypatch.setattr(gateway.asyncssh, "connect", fake_connect)
+
+    async def run():
+        nonlocal target
+        target = TargetConnection()
+        server = gateway.GatewaySSHServer(
+            config, "test-default", "hubuser", Path("/tmp/xauth")
+        )
+        front = FakeConnection()
+        server.connection = front
+        await server._get_target_connection()
+        target.close()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert front.closed is True
+
+    asyncio.run(run())
+
+
+def test_session_channel_forced_command_key_is_rejected(configured, tmp_path):
+    _, config, _, _ = configured
+    server = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "Xauthority"
+    )
+    server.connection = FakeConnection(options={"command": "/bin/false"})
+    assert server.session_requested() is False
+
+
+def test_break_request_sends_terminal_break_not_sigint(configured, tmp_path, monkeypatch):
+    _, config, _, _ = configured
+    calls = []
+    monkeypatch.setattr(
+        gateway.termios, "tcsendbreak",
+        lambda fd, duration: calls.append((fd, duration)),
+    )
+    session = gateway.GatewaySSHSession(
+        gateway.GatewaySSHServer(
+            config, "test-default", "hubuser", tmp_path / "Xauthority"
+        )
+    )
+    session._pty_master = 42
+    assert session.break_received(500) is True
+    assert calls == [(42, 0)]

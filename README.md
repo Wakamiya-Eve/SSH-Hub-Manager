@@ -42,7 +42,7 @@ See [docs/CHANNEL_GATEWAY.md](docs/CHANNEL_GATEWAY.md) for the current native ch
 
 ## SH-10 SSH Exec forwarding
 
-One-shot SSH exec requests (including Remote Monitoring probes) are forwarded to the configured target through the same strict outbound SSH transport. The original command is passed unchanged as a single argument; the Hub does not execute it locally or attach a persistent session. PTY allocation follows the inbound sshd request. The downstream OpenSSH process inherits the SSH channel streams and returns the target command's exit status.
+One-shot SSH exec requests (including Remote Monitoring probes) are forwarded to the configured target through the same strict outbound SSH transport. The original command is passed unchanged as a single argument; the Hub does not execute it locally or attach a persistent session. PTY allocation follows the inbound SSH channel request. The downstream OpenSSH process inherits the SSH channel streams and returns the target command's exit status.
 
 ## SH-05 SFTP relay
 

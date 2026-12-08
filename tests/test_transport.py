@@ -210,7 +210,6 @@ def test_shell_x11_uses_untrusted_forwarding(configured):
 @pytest.mark.parametrize("mode,kwargs", [
     ("preflight", {"x11_forwarding": True}),
     ("sftp", {"x11_forwarding": True}),
-    ("sftp", {"x11_forwarding": True}),
     ("exec", {"exec_command": "id", "x11_forwarding": 1}),
 ])
 def test_x11_contract_is_limited_to_boolean_shell_or_exec(configured, mode, kwargs):
