@@ -22,8 +22,9 @@ def test_bundle_separates_backend_and_listener(configured, tmp_path):
     assert "User=hubuser" in files["ssh-hub-backend.service"]
     assert "backend-serve" in files["ssh-hub-backend.service"]
     assert "Requires=ssh-hub-backend.service" in files["ssh-hub-channel-gateway@.service"]
-    assert "gateway-serve test-default" in files["enable-gateways.sh"]
-    assert "gateway-check %i" in files["ssh-hub-channel-gateway@.service"]
+    assert "systemctl enable --now ssh-hub-channel-gateway@test-default.service" in files["enable-gateways.sh"]
+    assert "gateway-check %i --host-key /etc/ssh/key" in files["ssh-hub-channel-gateway@.service"]
+    assert "gateway-serve %i --host-key /etc/ssh/key" in files["ssh-hub-channel-gateway@.service"]
     output = tmp_path / "bundle"
     write_bundle(output, files)
     assert (output / "enable-gateways.sh").read_text() == files["enable-gateways.sh"]
@@ -69,7 +70,9 @@ def test_dtach_bundle_uses_per_session_user_services(configured):
     assert "User=hubuser" in listener
     assert "Requires=ssh-hub-backend.service" not in listener
     assert "KillMode=control-group" in listener
-    assert "gateway-serve test-default" in files["enable-gateways.sh"]
+    assert "systemctl enable --now ssh-hub-channel-gateway-dtach@test-default.service" in files["enable-gateways.sh"]
+    assert "gateway-check %i --host-key /etc/ssh/key" in listener
+    assert "gateway-serve %i --host-key /etc/ssh/key" in listener
 
 
 def test_dtach_service_dependencies_require_user_manager_and_linger(
