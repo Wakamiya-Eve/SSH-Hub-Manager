@@ -113,13 +113,28 @@ def test_probe_rejects_non_socket_and_empty_agent(tmp_path, sockets):
 
 
 def test_existing_shell_reattaches_after_agent_expires(agent_config, sockets):
+    class Coordinator:
+        def __init__(self, backend):
+            self.backend = backend
+
+        def open_session(self, name, launch, *, log_spec=None):
+            # Mirror the SH-11 gateway contract while keeping this test focused
+            # on agent refresh/expiry rather than runtime implementation.
+            self.backend.ensure_session(name, launch, log=log_spec)
+            return self.backend.attach(name)
+
     class Backend:
-        argv = None
+        def __init__(self):
+            self.argv = None
+            self.coordinator = Coordinator(self)
+
         def ensure_session(self, name, launch, *, log=None):
             if self.argv is None:
                 self.argv = launch()
+
         def attach(self, name):
             return 0
+
     backend = Backend()
     a = sockets[0][0]
     assert open_session(agent_config, "test-default", backend_factory=lambda *_: backend,
