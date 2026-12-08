@@ -20,12 +20,14 @@ class SessionState:
 class SessionRuntime(Protocol):
     """Persistent PTY lifecycle, independent of transcript storage."""
 
-    def lifecycle_lock(self) -> AbstractContextManager[None]: ...
+    def lifecycle_lock(self) -> AbstractContextManager[None]:
+        """Serialize multi-step lifecycle operations across processes."""
+        ...
     def ensure_session(
         self, name: str, launch: Callable[[], Sequence[str]], *,
         on_created: Callable[[], None] | None = None,
     ) -> bool:
-        """Create once; invoke on_created inside the creation transaction."""
+        """Create once; run on_created under the lock and roll back if it raises."""
         ...
     def attach(self, name: str) -> int: ...
     def detach(self, name: str) -> None: ...
