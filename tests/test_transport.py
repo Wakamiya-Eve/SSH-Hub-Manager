@@ -181,7 +181,7 @@ def test_exec_mode_preserves_empty_command(configured):
 
 @pytest.mark.parametrize("kwargs,match", [
     ({}, "requires exec_command"),
-    ({"exec_command": "id\\x00whoami"}, "must not contain NUL"),
+    ({"exec_command": "id\x00whoami"}, "must not contain NUL"),
     ({"exec_command": "id", "pty": 1}, "pty is only valid"),
 ])
 def test_exec_mode_rejects_invalid_contract(configured, kwargs, match):

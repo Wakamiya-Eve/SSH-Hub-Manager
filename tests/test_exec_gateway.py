@@ -57,7 +57,11 @@ def test_exec_preserves_empty_command(configured):
     assert calls[0][1][-2:] == ["tester@192.0.2.10", ""]
 
 
-@pytest.mark.parametrize("command", ["id\\x00whoami", None, 7])
+@pytest.mark.parametrize("command", [
+    pytest.param("id\x00whoami", id="actual-nul"),
+    pytest.param(None, id="none"),
+    pytest.param(7, id="non-string"),
+])
 def test_exec_rejects_invalid_command_before_process_replacement(configured, command):
     _, config, _, _ = configured
     with pytest.raises(SSHTransportError, match="without NUL"):
