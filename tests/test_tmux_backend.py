@@ -11,6 +11,7 @@ class FakeTmux:
     def __init__(self):
         self.sessions = {}
         self.calls = []
+        self.tap_ids = {}
 
     def __call__(self, argv, **kwargs):
         self.calls.append((argv, kwargs))
@@ -20,7 +21,16 @@ class FakeTmux:
                 return subprocess.CompletedProcess(argv, 1, "", "no server running on test")
             return subprocess.CompletedProcess(argv, 0, "".join(f"{n}\t{c}\n" for n, c in self.sessions.items()), "")
         if op == "show-options":
+            if "@ssh-hub-log-instance" in args:
+                pane = args[args.index("-t") + 1]
+                value = self.tap_ids.get(pane, "")
+                return subprocess.CompletedProcess(argv, 0, value + ("\n" if value else ""), "")
             return subprocess.CompletedProcess(argv, 0, "v1\n", "")
+        if op == "display-message":
+            return subprocess.CompletedProcess(argv, 0, "%4\n", "")
+        if op == "set-option":
+            pane = args[args.index("-t") + 1]
+            self.tap_ids[pane] = args[-1]
         if op == "new-session":
             self.sessions[args[args.index("-s") + 1]] = 0
         if op == "kill-session":
@@ -98,3 +108,33 @@ def test_insecure_socket_directory_rejected(tmp_path):
     directory.mkdir(mode=0o755)
     with pytest.raises(BackendError, match="0700"):
         TmuxBackend(tmp_path, which=lambda _: "tmux")
+
+
+def test_backend_facade_composes_runtime_and_output_tap(backend):
+    from ssh_hub_manager.backends.tmux_runtime import TmuxSessionRuntime
+    from ssh_hub_manager.backends.tmux_output import TmuxPTYOutputTap
+
+    b, _ = backend
+    assert isinstance(b.runtime, TmuxSessionRuntime)
+    assert isinstance(b.output_tap, TmuxPTYOutputTap)
+    assert b.coordinator.runtime is b.runtime
+    assert b.coordinator.output_tap is b.output_tap
+
+
+def test_tmux_output_tap_attach_detach_and_guarded_history_clear(backend):
+    b, fake = backend
+    b.ensure_session("lab", lambda: ["ssh", "user@host"])
+
+    b.output_tap.attach("lab", "recording-1", ["python", "-m", "recorder"])
+    assert b.output_tap.active_id("lab") == "recording-1"
+
+    b.output_tap.clear_history("lab", "recording-1", clear_screen=True)
+    with pytest.raises(BackendError, match="identity changed"):
+        b.output_tap.detach("lab", "wrong-instance")
+    b.output_tap.detach("lab", "recording-1")
+
+    operations = [args[0] for args in (argv[5:] for argv, _ in fake.calls)]
+    assert "pipe-pane" in operations
+    assert "clear-history" in operations
+    assert "send-keys" in operations
+    assert operations.count("pipe-pane") == 2

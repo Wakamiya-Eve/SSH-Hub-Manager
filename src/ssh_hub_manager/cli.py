@@ -18,7 +18,8 @@ from .credentials import CredentialProviderError
 from .agent import agent_status, refresh_agent
 from .gateway.listener import render_listener_config
 from .gateway.dispatch import dispatch_request
-from .session_log import LogError, LogSpec, log_status
+from .session_log import LogError, LogSpec
+from .transcript_service import TranscriptService
 from .deployment import backend_for_service, wait_backend, render_bundle, write_bundle, check_service_dependencies
 
 
@@ -48,11 +49,11 @@ def _parser() -> argparse.ArgumentParser:
         ("gateway-dispatch", "internal sshd shell/exec/SFTP entrypoint"),
     ):
         subparsers.add_parser(command, help=help_text).add_argument("session")
-    subparsers.add_parser("session-list", help="list managed tmux sessions")
+    subparsers.add_parser("session-list", help="list managed sessions")
     archive = subparsers.add_parser("session-archive", help="rotate transcript and optionally clear terminal history")
     archive.add_argument("session")
     group = archive.add_mutually_exclusive_group()
-    group.add_argument("--no-clear", action="store_true", help="archive without clearing tmux history")
+    group.add_argument("--no-clear", action="store_true", help="archive without clearing terminal history")
     group.add_argument("--clear-screen", action="store_true", help="also send Ctrl-L; only use at an idle shell")
     subparsers.add_parser("session-log-status", help="show recorded instance status").add_argument("session")
     listener = subparsers.add_parser("gateway-config", help="render dedicated sshd listener config")
@@ -188,13 +189,15 @@ def main(argv: list[str] | None = None) -> int:
                     raise GatewayError("unknown configured session")
                 spec = LogSpec(config.hub.log_dir, config.log_settings)
                 if args.command == "session-log-status":
-                    for instance, status in log_status(spec, args.session):
+                    for instance, status in TranscriptService.status(spec, args.session):
                         print(f"{instance} {status}")
                     return 0
                 backend = create_backend(config.session_backend, config.hub.state_dir,
                                          require_running=config.hub.require_backend_service)
-                for path in backend.archive(args.session, spec, clear_history=not args.no_clear,
-                                            clear_screen=args.clear_screen):
+                for path in backend.coordinator.archive(
+                    args.session, spec, clear_history=not args.no_clear,
+                    clear_screen=args.clear_screen,
+                ):
                     print(path)
                     print(path.with_suffix(".txt"))
                 return 0

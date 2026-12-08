@@ -205,6 +205,8 @@ def test_tmux_log_startup_failure_is_marked_and_session_cleaned(tmp_path, spec):
         elif op == "set-option":
             assert args[1:3] == ["-t", "%8"]
             instance = spec.root / "lab" / args[-1]
+        elif op == "display-message":
+            out = "%8\n"
         elif op == "pipe-pane":
             # Simulate a recorder process that fails before publishing ready.
             assert instance is not None

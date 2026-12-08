@@ -61,10 +61,9 @@ def open_session(config: HubConfig, name: str, *, backend_factory=create_backend
                                     shell_command=build_profile_command(profile), agent_socket=selected)
 
     log = LogSpec(config.hub.log_dir, config.log_settings) if session.logging else None
-    backend.ensure_session(session.name, launch, log=log)
-    # If the target exits between ensure and attach, report the failure.
-    # Do not loop/recreate/replay automatically.
-    return backend.attach(session.name)
+    # The coordinator owns creation, recorder readiness and attach ordering.
+    # It never rebuilds a session that already exists.
+    return backend.coordinator.open_session(session.name, launch, log_spec=log)
 
 
 def dispatch_shell(config: HubConfig, name: str, *,

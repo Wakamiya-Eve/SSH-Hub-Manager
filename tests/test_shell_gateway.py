@@ -16,10 +16,20 @@ from ssh_hub_manager.models import InitProfile
 from ssh_hub_manager.profiles import ProfileError, build_profile_command
 
 
+class FakeCoordinator:
+    def __init__(self, backend):
+        self.backend = backend
+
+    def open_session(self, name, launch, *, log_spec=None):
+        self.backend.ensure_session(name, launch, log=log_spec)
+        return self.backend.attach(name)
+
+
 class FakeBackend:
     def __init__(self):
         self.sessions = {}
         self.attachments = []
+        self.coordinator = FakeCoordinator(self)
 
     def ensure_session(self, name, launch, *, log=None):
         if name in self.sessions:

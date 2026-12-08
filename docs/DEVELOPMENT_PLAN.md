@@ -146,7 +146,7 @@ The target list is test data only. Production configuration is operator-owned an
 Implement one milestone at a time, with small commits and executable acceptance checks. Keep protocol gateway correctness (especially SFTP subsystem relay) separate from convenience features such as status UI or advanced automation.
 
 
-### SH-10 — SSH Exec request transparent forwarding — code implemented, N2830 pytest acceptance pending
+### SH-10 — SSH Exec request transparent forwarding — code implemented, N2830 pytest acceptance passed (2026-12-08)
 
 - Extend shared Target SSH Transport with an explicit `exec` mode while preserving the existing `preflight`, `shell` and `sftp` contracts.
 - Pass the exact SSH_ORIGINAL_COMMAND value as one downstream OpenSSH command argument. Do not parse it, interpolate it into a Hub shell, or execute it locally.
@@ -157,4 +157,18 @@ Implement one milestone at a time, with small commits and executable acceptance 
 - Do not create, attach, inspect or require a SessionBackend for one-shot Exec requests.
 - Add pytest coverage for transport argv, PTY/non-PTY behavior, command fidelity, empty/NUL input, credential-provider policy, reserved-channel dispatch and failure paths.
 
-**Acceptance for this delivery:** code-level pytest only, to be run on N2830 after pulling the SH-10 branch. No sshd/systemd deployment, live target command, MobaXterm, SCP or forwarding acceptance is claimed. Existing persistent shell, SFTP, agent-refresh and SH-06 behavior remains covered by regression tests.
+**Acceptance:** N2830 pulled commit `0fbbe64a4d595d2aadd073b76e2ce376e2240a17`; targeted invalid-command tests passed (6), SH-10 regression tests passed (62), and full pytest passed (124). This is code-level acceptance only; no sshd/systemd deployment, live target command, MobaXterm, SCP or forwarding acceptance is claimed.
+
+
+### SH-11 — Session Runtime and Transcript Service decoupling — code implemented, N2830 pytest acceptance pending
+
+This milestone separates SSH/session lifecycle from the selected persistent PTY runtime and separates transcript storage/recording from runtime-specific output capture. It prepares the adapter boundary for a future dtach implementation; dtach itself is not part of SH-11.
+
+- **SH-11-01 — SessionRuntime Protocol:** define a backend-neutral runtime lifecycle contract with a generic post-create hook and lifecycle lock. Remove LogSpec and transcript/archive methods from the runtime contract.
+- **SH-11-02 — Session Coordinator:** extract create-once, lazy launch, recorder gate/readiness, attach and archive orchestration from Gateway Shell into SessionCoordinator.
+- **SH-11-03 — Recorder lifecycle extraction:** move recording-instance preparation, recorder startup, readiness verification, startup failure handling and archive policy into TranscriptService. Keep recorder process and storage worker behavior independent from the runtime.
+- **SH-11-04 — Generic PTY Output Tap:** define attach/detach/active-identity operations for byte-preserving PTY output consumers, plus an optional SessionHistory capability for runtimes that can clear scrollback.
+- **SH-11-05 — Tmux compatibility adapter:** split TmuxSessionRuntime from TmuxPTYOutputTap and retain TmuxBackend as a compatibility facade delegating legacy calls to SessionCoordinator.
+- **SH-11-06 — Preserve SH-06:** retain private per-instance storage, RAW/TXT outputs, locking, size/time rotation, retention, readiness/status, EOF finalization, archive recovery, safe clear-history and explicit Ctrl-L behavior. Do not introduce a new resident service or recorder supervisor.
+
+**Acceptance for this delivery:** new protocol/coordinator/tap tests plus all existing runtime, shell, logging and CLI regression tests pass on N2830. The 124-test SH-10 baseline must remain green. Live dtach implementation and runtime-specific acceptance are a later milestone.

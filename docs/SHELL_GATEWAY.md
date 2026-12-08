@@ -59,6 +59,8 @@ ssh -p 2202 HUB_RUNTIME_USER@HUB_ADDRESS
 
 A normal interactive connection attaches to the persistent session. Closing the SSH client detaches its tmux client; the Hub-owned tmux server and downstream SSH process are intended to remain alive. Explicitly exiting the target shell ends that session. Multiple clients attaching to the same session share terminal input/output. To isolate work, configure distinct sessions/ports.
 
+SH-11 moves this create-once/attach lifecycle out of Gateway Shell into SessionCoordinator. SessionRuntime owns only the persistent PTY lifecycle; TranscriptService owns optional recording and archive behavior. The current TmuxBackend remains a compatibility facade over TmuxSessionRuntime and TmuxPTYOutputTap. See SESSION_RUNTIME.md for the backend contract and future dtach boundary.
+
 ## Initialization
 
 No init_profile (or "none") uses the target's native interactive shell, including ash on OpenWrt. A configured profile requires remote Bash, mktemp and a POSIX-compatible login shell. The profile uses a private temporary rcfile read by the actual interactive Bash process, sources ~/.bashrc first, sets cwd, exports literal environment values, then executes trusted commands in order. Commands are not client input. A failing cd or nonzero final status of an initialization command exits rather than silently continuing. Environment values are literal, not shell expansions; use explicit commands to expand $HOME. Cwd supports ~ and ~/ prefixes. Do not put secrets in profile commands or environment values: the generated initialization command may be visible in process arguments. Existing sessions retain their live environment without rerunning the profile.

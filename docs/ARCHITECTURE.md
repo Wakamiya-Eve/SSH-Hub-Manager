@@ -63,19 +63,22 @@ ForwardedAgentProvider consumes a validated live socket from the current login o
 
 Agent availability is tied to the client connection that forwarded it. If Windows disconnects, the Hub must not assume it can authenticate new outbound connections with that agent. Existing authenticated downstream SSH processes may continue.
 
-## 4. Persistence backend
+## 4. Session Runtime and transcript boundaries
 
-The gateway depends on a small interface, not directly on tmux commands. The first adapter is TmuxBackend.
+The gateway does not own persistent-session or transcript lifecycle details. SH-11 separates four responsibilities:
 
-Minimum operations:
-- ensure_session(target_profile)
-- attach(session_id)
-- detach(session_id)
-- list_sessions()
-- terminate(session_id)
-- health(session_id)
+- **Gateway Shell** validates the SSH shell request, selects the configured target/profile and builds the outbound SSH argv. It delegates persistent-session work to SessionCoordinator.
+- **SessionCoordinator** orders create-once, optional transcript preparation, output-tap attachment/readiness, attach, and archive operations. It does not issue tmux commands.
+- **SessionRuntime** is the backend-neutral protocol for create/attach/detach/list/terminate/health plus a lifecycle lock and a generic post-create hook. The hook runs inside the runtime's create transaction so an initial launch gate cannot race with a second attach.
+- **PTYOutputTap** is a separate capability that connects a byte-preserving consumer to a runtime's PTY output. A runtime that does not support output tapping can still serve sessions with logging disabled.
+- **TranscriptService** owns recording-instance creation, recorder command construction, readiness/failure handling, storage/rotation/archive policy and status. It knows the PTYOutputTap contract, not tmux commands.
+- **SessionHistory** is an optional capability for clearing retained terminal history. A runtime without this capability can still archive with `--no-clear`.
 
-SH-07 managed deployment uses a separate foreground tmux service and native sshd listener units in separate systemd cgroups. Backend selection is configuration-driven. A different Linux distribution can select another compatible persistence tool by installing an adapter; the core target model does not depend on Debian package names.
+The tmux implementation is split into `TmuxSessionRuntime` (persistent PTY lifecycle) and `TmuxPTYOutputTap` (tmux `pipe-pane` integration). The public `TmuxBackend` remains as a compatibility facade: old `ensure_session(..., log=...)` and `archive(...)` callers are delegated to SessionCoordinator/TranscriptService. New gateway code uses the coordinator directly.
+
+The runtime protocol deliberately contains no LogSpec, log directory, rotation, RAW/TXT export or retention concepts. A future dtach adapter can implement SessionRuntime and, if it supports byte capture, PTYOutputTap; it does not need to import TranscriptService storage internals. If it cannot clear scrollback, it can omit SessionHistory and retain archive-only operation.
+
+SH-07 managed deployment continues to use a separate foreground tmux service and native sshd listener units in separate systemd cgroups. Backend selection remains configuration-driven; target and SSH semantics do not depend on the selected persistence tool.
 
 ## 5. Target and session profiles
 
@@ -96,13 +99,15 @@ Initialization executes only when a new persistent session is created. Reattachm
 
 SFTP is associated with the target, not with the shell's current directory or environment.
 
-## 6. Logging
+## 6. Transcript recording
 
-- Shell output is continuously written to a restricted per-session transcript.
+- TranscriptService prepares a private per-instance directory and a launch gate before a new logged runtime is created.
+- SessionCoordinator supplies the recorder command to PTYOutputTap and waits for the recorder's ready/status files before the gate execs outbound SSH. A failed recorder startup terminates only the newly created runtime and marks the instance failed where possible.
+- TmuxPTYOutputTap implements capture with `pipe-pane -O`; the recorder receives pane output as bytes. Other runtimes may provide another PTYOutputTap implementation.
+- Storage, raw-byte writes, locking, size/time rotation, text export, retention, EOF finalization and crash recovery remain in the transcript storage/worker layer, independent of the runtime.
 - SFTP binary streams are never transcript-logged.
 - Archive/rotation must avoid losing bytes during file descriptor changes.
-- A readable text export may be generated separately from the raw terminal stream.
-- Clear-history affects terminal scrollback only; it must not restart the shell or alter its environment.
+- Clear-history is an optional runtime capability and affects terminal scrollback only; it must not restart the shell or alter its environment.
 - Normal exit and detected failure trigger finalization, but crash safety relies on continuous writes rather than exit hooks alone.
 
 ## 7. Failure and recovery boundaries

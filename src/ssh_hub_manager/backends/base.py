@@ -1,14 +1,14 @@
-"""Minimal persistence contract; callers supply the outbound process argv."""
+"""Backend-neutral contracts for persistent sessions and PTY output taps."""
 
+from __future__ import annotations
+
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Callable, Protocol, Sequence
-from pathlib import Path
-
-from ..session_log import LogSpec
 
 
 class BackendError(RuntimeError):
-    """Backend unavailable or operation failed."""
+    """Runtime backend unavailable or operation failed."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,14 +17,36 @@ class SessionState:
     attached_clients: int
 
 
-class SessionBackend(Protocol):
-    def ensure_session(self, name: str, launch: Callable[[], Sequence[str]], *, log: LogSpec | None = None) -> bool:
-        """Create once, returning True only if a new session was created."""
+class SessionRuntime(Protocol):
+    """Persistent PTY lifecycle, independent of transcript storage."""
+
+    def lifecycle_lock(self) -> AbstractContextManager[None]: ...
+    def ensure_session(
+        self, name: str, launch: Callable[[], Sequence[str]], *,
+        on_created: Callable[[], None] | None = None,
+    ) -> bool:
+        """Create once; invoke on_created inside the creation transaction."""
         ...
     def attach(self, name: str) -> int: ...
     def detach(self, name: str) -> None: ...
     def list_sessions(self) -> tuple[SessionState, ...]: ...
     def terminate(self, name: str) -> None: ...
     def health(self, name: str) -> SessionState | None: ...
-    def archive(self, name: str, log: LogSpec, *, clear_history: bool = True,
-                clear_screen: bool = False) -> tuple[Path, ...]: ...
+
+
+class PTYOutputTap(Protocol):
+    """Attach a byte-preserving consumer to a runtime's PTY output stream."""
+
+    def attach(self, name: str, tap_id: str, command: Sequence[str]) -> None: ...
+    def detach(self, name: str, tap_id: str | None = None) -> None: ...
+    def active_id(self, name: str) -> str | None: ...
+
+
+class SessionHistory(Protocol):
+    """Optional runtime capability for clearing retained terminal history."""
+
+    def clear_history(self, name: str, tap_id: str, *, clear_screen: bool = False) -> None: ...
+
+
+# Compatibility name for callers that used the original persistence protocol.
+SessionBackend = SessionRuntime
