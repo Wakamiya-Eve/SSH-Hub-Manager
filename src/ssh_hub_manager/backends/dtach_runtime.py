@@ -380,7 +380,8 @@ class DtachSessionRuntime:
 
     def _start_session(self, name: str, argv: list[str]) -> None:
         socket_path = self.socket_path(name)
-        command = [self.executable, "-N", str(socket_path), "-r", "winch", "--", *argv]
+        # dtach 0.9 has no -- option terminator; parsing stops at the executable.
+        command = [self.executable, "-N", str(socket_path), "-r", "winch", *argv]
         if self.require_running:
             unit = self.session_unit_name(name)
             try:
@@ -443,8 +444,8 @@ class DtachSessionRuntime:
                 command,
                 env=self._env(),
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 close_fds=True,
             )
         except OSError as exc:
@@ -483,17 +484,23 @@ class DtachSessionRuntime:
             process = self._processes.get(name)
             if process is not None and process.poll() is not None:
                 detail = ""
-                if process.stderr is not None:
+                if process.stdout is not None:
                     try:
-                        detail = process.stderr.read().decode("utf-8", errors="replace").strip()
+                        output, _ = process.communicate(timeout=1)
+                    except subprocess.TimeoutExpired as exc:
+                        output = exc.output
                     except OSError:
-                        pass
-                raise BackendError(f"dtach exited during startup{': ' + detail[:240] if detail else ''}")
+                        output = None
+                    detail = (output or b"").decode("utf-8", errors="replace").strip()
+                raise BackendError(
+                    f"dtach exited during startup (exit {process.returncode})"
+                    f"{': ' + detail[:240] if detail else ''}"
+                )
             if not self._metadata_alive(metadata):
                 raise BackendError("dtach process or user service exited during startup")
             if self._socket_accepting(name):
-                if process is not None and process.stderr is not None:
-                    process.stderr.close()
+                if process is not None and process.stdout is not None:
+                    process.stdout.close()
                 return
             time.sleep(self.poll_interval)
         raise BackendError("dtach socket readiness timeout")
@@ -524,7 +531,10 @@ class DtachSessionRuntime:
                 raise BackendError("unmanaged dtach socket exists; refusing to replace it")
 
             argv = list(launch())
-            if not argv or any(not isinstance(arg, str) or "\x00" in arg for arg in argv):
+            if (
+                not argv or any(not isinstance(arg, str) or "\x00" in arg for arg in argv)
+                or not argv[0] or argv[0].startswith("-")
+            ):
                 raise BackendError("invalid launch argv")
             try:
                 self._start_session(name, argv)
@@ -716,6 +726,9 @@ class DtachSessionRuntime:
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=2)
+            finally:
+                if process.stdout is not None:
+                    process.stdout.close()
 
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and self._socket_exists(name):

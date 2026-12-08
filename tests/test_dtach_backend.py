@@ -125,7 +125,7 @@ def test_managed_dtach_runtime_create_once_list_and_terminate(tmp_path):
     launch = next(call for call in fake.calls if Path(call[0]).name == "systemd-run")
     dtach_argv = launch[launch.index("--") + 1:]
     assert dtach_argv[1:5] == ["-N", str(runtime.socket_path("lab")), "-r", "winch"]
-    assert dtach_argv[5] == "--"
+    assert dtach_argv[5:] == ["/usr/bin/ssh", "user@host"]
 
     runtime.terminate("lab")
     assert runtime.health("lab") is None
@@ -160,6 +160,40 @@ def test_dtach_rejects_invalid_session_names(tmp_path, name):
     )
     with pytest.raises(BackendError, match="session name"):
         runtime.socket_path(name)
+
+
+@pytest.mark.parametrize("program", ["", "-bad", "--"])
+def test_dtach_rejects_invalid_launch_executable(tmp_path, program):
+    runtime = DtachSessionRuntime(
+        tmp_path,
+        which=lambda _: "/usr/bin/dtach",
+        run=version_run,
+        popen=lambda *args, **kwargs: pytest.fail("invalid launch must not start dtach"),
+    )
+    with pytest.raises(BackendError, match="invalid launch argv"):
+        runtime.ensure_session("lab", lambda: [program, "arg"])
+
+
+def test_manual_dtach_startup_reports_stdout_and_stderr(tmp_path):
+    executable = tmp_path / "fake-dtach"
+    executable.write_text(
+        "#!/bin/sh\nprintf 'dtach startup diagnostic\\n'\n"
+        "printf 'additional stderr\\n' >&2\nexit 1\n",
+        encoding="utf-8",
+    )
+    executable.chmod(0o700)
+    runtime = DtachSessionRuntime(
+        tmp_path,
+        which=lambda _: str(executable),
+        run=version_run,
+    )
+    with pytest.raises(BackendError, match="dtach exited during startup") as error:
+        runtime.ensure_session("lab", lambda: [sys.executable, "-V"])
+    assert "exit 1" in str(error.value)
+    assert "dtach startup diagnostic" in str(error.value)
+    assert "additional stderr" in str(error.value)
+    assert runtime.health("lab") is None
+    assert not runtime.metadata_path("lab").exists()
 
 
 def test_dtach_output_tap_passes_raw_bytes_and_does_not_resize_observer(tmp_path, monkeypatch):
@@ -465,4 +499,3 @@ def test_dtach_runtime_rejects_unvalidated_version(tmp_path, returncode, version
             which=lambda _: "/usr/bin/dtach",
             run=unsupported_version,
         )
-
