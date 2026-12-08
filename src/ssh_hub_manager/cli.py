@@ -45,7 +45,7 @@ def _parser() -> argparse.ArgumentParser:
         ("session-detach", "detach all clients from a managed session"),
         ("session-close", "terminate a managed session"),
         ("gateway-shell", "legacy shell-only entrypoint"),
-        ("gateway-dispatch", "internal sshd shell/SFTP entrypoint"),
+        ("gateway-dispatch", "internal sshd shell/exec/SFTP entrypoint"),
     ):
         subparsers.add_parser(command, help=help_text).add_argument("session")
     subparsers.add_parser("session-list", help="list managed tmux sessions")

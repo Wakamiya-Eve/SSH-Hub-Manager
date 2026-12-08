@@ -72,16 +72,17 @@ def test_refresh_replaces_reference_and_expired_fails(agent_config, sockets):
         select_agent(agent_config, "test-default", b)
 
 
-@pytest.mark.parametrize("mode", ["preflight", "shell", "sftp"])
+@pytest.mark.parametrize("mode", ["preflight", "shell", "sftp", "exec"])
 def test_agent_transport_no_private_key_fallback(agent_config, sockets, mode):
     path = sockets[0][0]
-    argv = build_target_command(agent_config, "test", mode=mode, agent_socket=path)
+    kwargs = {"exec_command": "true"} if mode == "exec" else {}
+    argv = build_target_command(agent_config, "test", mode=mode, agent_socket=path, **kwargs)
     assert f'IdentityAgent="{path}"' in argv
     assert "IdentityFile=none" in argv
     assert "ForwardAgent=no" in argv and "StrictHostKeyChecking=yes" in argv
     assert "-i" not in argv
     with pytest.raises(SSHTransportError, match="no SSH_AUTH_SOCK"):
-        build_target_command(agent_config, "test", mode=mode)
+        build_target_command(agent_config, "test", mode=mode, **kwargs)
 
 
 def test_local_provider_ignores_agent(configured):

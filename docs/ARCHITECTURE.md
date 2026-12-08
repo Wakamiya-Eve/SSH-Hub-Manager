@@ -12,7 +12,7 @@ This is not transparent TCP forwarding. It is an SSH application-layer gateway t
 
 ### Interactive shell
 
-SH-04 uses one dedicated native OpenSSH sshd listener per configured session port. The listener enforces public-key authentication and invokes the fixed gateway-dispatch command as a non-root runtime account. The dispatcher accepts an interactive PTY shell, an exact non-PTY SFTP marker, or an exact agent-refresh command on agent-enabled endpoints; it never executes arbitrary original client commands. tmux is isolated in a private socket and client keybindings which expose local commands are disabled. SH-05 enables SFTP on the same endpoint.
+SH-04 uses one dedicated native OpenSSH sshd listener per configured session port. The listener enforces public-key authentication and invokes the fixed gateway-dispatch command as a non-root runtime account. The dispatcher accepts an interactive PTY shell, an exact non-PTY SFTP marker, an exact agent-refresh command on agent-enabled endpoints, or a generic SSH exec request. Exec commands are forwarded unchanged to the configured target and are never evaluated on the Hub. tmux is isolated in a private socket and client keybindings which expose local commands are disabled. SH-05 enables SFTP on the same endpoint.
 
 1. Client authenticates to the Hub endpoint.
 2. Gateway accepts PTY and shell requests.
@@ -23,6 +23,10 @@ SH-04 uses one dedicated native OpenSSH sshd listener per configured session por
 7. A later client reattaches to the same session.
 
 The Hub-side persistence is what survives Windows sleep/shutdown. The remote target itself does not need tmux for this mode.
+
+### Exec request
+
+An SSH exec request is a one-shot target operation, not a persistent Session. The dispatcher passes the exact SSH_ORIGINAL_COMMAND string as one downstream OpenSSH command argument. No Hub-local shell, command parser, allowlist or SessionBackend is involved. The downstream target login shell interprets the command. Replacing the dispatcher with OpenSSH preserves the inbound channel's stdin/stdout/stderr, EOF, backpressure and exit status. If sshd allocated an inbound PTY (SSH_TTY is present), the downstream client requests a PTY; otherwise it uses a non-PTY channel. Exact reserved SFTP and agent-refresh markers continue to be dispatched before generic Exec.
 
 ### SFTP subsystem
 
@@ -51,7 +55,7 @@ This separation is required for MobaXterm's SFTP browser to see the target's rea
 - Key files are readable only by the Hub service account.
 - OpenSSH known_hosts verification remains enabled.
 - Unknown or changed target host keys fail closed pending operator verification.
-- SH-02 centralizes downstream argv construction in `transport.build_target_command` for preflight, shell and SFTP; the configured provider supplies authentication options after validating its own credentials. Strict verification is mandatory, with per-target known_hosts overrides. External SSH config, ambient agents and implicit password fallback are disabled. This module constructs commands only; process management belongs to later milestones.
+- SH-02 centralizes downstream argv construction in `transport.build_target_command` for preflight, shell, exec and SFTP; the configured provider supplies authentication options after validating its own credentials. Strict verification is mandatory, with per-target known_hosts overrides. External SSH config, ambient agents and implicit password fallback are disabled. This module constructs commands only; process management belongs to later milestones.
 
 ### Windows Agent provider (SH-08)
 

@@ -56,11 +56,19 @@ def test_shell_dispatch_unchanged(configured):
 
 
 @pytest.mark.parametrize("original", ["", "sftp", "id", SFTP_COMMAND + "; id", "internal-sftp"])
-def test_arbitrary_exec_rejected(configured, original):
+def test_non_reserved_exec_is_forwarded_unchanged(configured, original):
     _, config, _, _ = configured
-    with pytest.raises(GatewayError, match="unsupported"):
-        dispatch_request(config, "test-default",
-                         environ={"SSH_ORIGINAL_COMMAND": original}, is_terminal=False)
+    calls = []
+    def exec_handler(c, name, *, command, pty, environ):
+        calls.append((c, name, command, pty, environ))
+        return 17
+    def forbidden(*args, **kwargs):
+        pytest.fail("exec must not fall through to shell or SFTP")
+    env = {"SSH_ORIGINAL_COMMAND": original}
+    assert dispatch_request(config, "test-default", environ=env, is_terminal=False,
+                            shell_handler=forbidden, sftp_handler=forbidden,
+                            exec_handler=exec_handler) == 17
+    assert calls == [(config, "test-default", original, False, env)]
 
 
 @pytest.mark.parametrize("env,terminal", [
@@ -78,3 +86,15 @@ def test_disabled_target_never_executes(configured):
     config = replace(config, targets={"test": replace(config.targets["test"], enabled=False)})
     with pytest.raises(GatewayError, match="disabled"):
         relay_sftp(config, "test-default", exec_process=lambda *_: pytest.fail("exec"))
+
+
+def test_exec_dispatch_uses_inbound_ssh_tty_not_local_tty(configured):
+    _, config, _, _ = configured
+    calls = []
+    def exec_handler(c, name, *, command, pty, environ):
+        calls.append((command, pty))
+        return 0
+    env = {"SSH_ORIGINAL_COMMAND": "stty size", "SSH_TTY": "/dev/pts/9"}
+    assert dispatch_request(config, "test-default", environ=env, is_terminal=True,
+                            exec_handler=exec_handler) == 0
+    assert calls == [("stty size", True)]

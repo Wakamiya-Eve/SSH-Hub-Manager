@@ -45,12 +45,13 @@ def test_per_target_known_hosts_and_named_provider(configured, tmp_path):
     assert "ConnectTimeout=12" in argv
 
 
-@pytest.mark.parametrize("mode", ["preflight", "shell", "sftp"])
+@pytest.mark.parametrize("mode", ["preflight", "shell", "sftp", "exec"])
 def test_missing_key_fails_all_modes(configured, mode):
     _, config, key, _ = configured
     key.unlink()
+    kwargs = {"exec_command": "true"} if mode == "exec" else {}
     with pytest.raises(SSHTransportError, match="identity file not found"):
-        build_target_command(config, "test", mode=mode)
+        build_target_command(config, "test", mode=mode, **kwargs)
 
 
 def test_wrong_owner_rejected(configured, monkeypatch):
@@ -108,6 +109,10 @@ def test_optional_remote_command_is_shell_only(configured):
     assert build_target_command(config, "test", mode="shell", shell_command=command)[-1] == command
     with pytest.raises(SSHTransportError, match="shell_command"):
         build_target_command(config, "test", mode="sftp", shell_command=command)
+    with pytest.raises(SSHTransportError, match="shell_command"):
+        build_target_command(config, "test", mode="exec", shell_command=command)
+    with pytest.raises(SSHTransportError, match="exec_command"):
+        build_target_command(config, "test", mode="shell", exec_command=command)
 
 
 def test_unknown_and_disabled_target(configured):
@@ -154,3 +159,32 @@ def test_literal_paths_reject_openssh_expansion(configured, tmp_path):
     target = replace(config.targets["test"], identity_file=bad)
     with pytest.raises(SSHTransportError, match="literal OpenSSH path"):
         build_target_command(replace(config, targets={"test": target}), "test", mode="shell")
+
+
+@pytest.mark.parametrize("pty,expected", [(False, "-T"), (True, "-tt")])
+def test_exec_mode_preserves_command_and_inbound_pty(configured, pty, expected):
+    _, config, key, known_hosts = configured
+    remote = "printf '%s\\n' 'two words'; printf 'done\\n'"
+    argv = build_target_command(config, "test", mode="exec", exec_command=remote, pty=pty)
+    assert argv[-2:] == ["tester@192.0.2.10", remote]
+    assert expected in argv
+    assert ("-tt" in argv) is pty
+    assert ("-T" in argv) is (not pty)
+    assert argv[argv.index("-i") + 1] == str(key)
+    assert f'UserKnownHostsFile="{known_hosts}"' in argv
+
+
+def test_exec_mode_preserves_empty_command(configured):
+    _, config, _, _ = configured
+    assert build_target_command(config, "test", mode="exec", exec_command="")[-1] == ""
+
+
+@pytest.mark.parametrize("kwargs,match", [
+    ({}, "requires exec_command"),
+    ({"exec_command": "id\\x00whoami"}, "must not contain NUL"),
+    ({"exec_command": "id", "pty": 1}, "pty is only valid"),
+])
+def test_exec_mode_rejects_invalid_contract(configured, kwargs, match):
+    _, config, _, _ = configured
+    with pytest.raises(SSHTransportError, match=match):
+        build_target_command(config, "test", mode="exec", **kwargs)

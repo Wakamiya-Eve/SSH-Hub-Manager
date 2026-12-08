@@ -1,4 +1,4 @@
-"""Shared outbound SSH command construction for preflight, shell and SFTP.
+"""Shared outbound SSH command construction for preflight, shell, exec and SFTP.
 
 No downstream SSH connection is created here. Agent providers may probe a local socket.
 Configuration and provider selection are operator-controlled, not client input.
@@ -18,7 +18,7 @@ from .credentials import (
 )
 from .models import HubConfig
 
-SSHMode = Literal["preflight", "shell", "sftp"]
+SSHMode = Literal["preflight", "shell", "exec", "sftp"]
 
 
 class SSHTransportError(ValueError):
@@ -49,20 +49,32 @@ def build_target_command(
     ssh_executable: str = "ssh",
     timeout: int | None = None,
     shell_command: str | None = None,
+    exec_command: str | None = None,
+    pty: bool = False,
     agent_socket: str | None = None,
 ) -> list[str]:
     """Resolve a configured alias and build an argv with one authentication policy.
 
-    shell_command, if supplied, is an operator-generated remote command, not
-    arbitrary client exec input. OpenSSH passes it to the remote login shell.
+    shell_command is reserved for the Hub-generated persistent-shell profile.
+    exec_command is the original client SSH exec string, passed as one argv
+    element to OpenSSH and never evaluated by the Hub. For exec mode, pty
+    mirrors whether sshd allocated a PTY on the inbound connection.
     """
-    if mode not in {"preflight", "shell", "sftp"}:
+    if mode not in {"preflight", "shell", "exec", "sftp"}:
         raise SSHTransportError("unsupported SSH mode")
     if shell_command is not None and (
         mode != "shell" or not isinstance(shell_command, str)
         or not shell_command.strip() or "\x00" in shell_command
     ):
         raise SSHTransportError("shell_command is only valid for shell mode")
+    if exec_command is not None and (
+        mode != "exec" or not isinstance(exec_command, str) or "\x00" in exec_command
+    ):
+        raise SSHTransportError("exec_command is only valid for exec mode and must not contain NUL")
+    if mode == "exec" and exec_command is None:
+        raise SSHTransportError("exec mode requires exec_command")
+    if type(pty) is not bool or (mode != "exec" and pty):
+        raise SSHTransportError("pty is only valid as a boolean for exec mode")
     try:
         target = config.targets[target_name]
     except KeyError as exc:
@@ -88,7 +100,7 @@ def build_target_command(
     command = [
         ssh_executable,
         "-F", os.devnull,
-        "-tt" if mode == "shell" else "-T",
+        "-tt" if mode == "shell" or (mode == "exec" and pty) else "-T",
         "-o", "BatchMode=yes",
         "-o", f"ConnectTimeout={effective_timeout}",
         "-o", "ConnectionAttempts=1",
@@ -114,6 +126,8 @@ def build_target_command(
         command.append("true")
     elif mode == "sftp":
         command.append("sftp")
+    elif mode == "exec":
+        command.append(exec_command)
     elif shell_command is not None:
         command.append(shell_command)
     return command

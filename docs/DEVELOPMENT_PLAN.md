@@ -9,7 +9,7 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 ## Architecture decisions
 
 1. **Terminate SSH at the Hub.** The client connects to a target-specific SSH listener on the Hub. The Hub has its own host key and client-authentication policy, then opens a separate SSH connection to the target. This is an SSH application-layer gateway, not TCP passthrough.
-2. **Dispatch by SSH channel request.** Interactive shell/PTY requests attach to a persistent Hub-side session. An SFTP subsystem request starts a separate downstream `ssh -T -s target sftp` process and relays its stdin/stdout/stderr as an SSH subsystem channel.
+2. **Dispatch by SSH channel request.** Interactive shell/PTY requests attach to a persistent Hub-side session. SSH exec requests are forwarded unchanged as one remote command string through downstream OpenSSH, preserving PTY or non-PTY mode. An SFTP subsystem request starts a separate downstream `ssh -T -s target sftp` process and relays its stdin/stdout/stderr as an SSH subsystem channel.
 3. **Keep shell and SFTP lifecycles independent.** The persistent shell survives Windows disconnects. SFTP is created on demand and may close without affecting the shell.
 4. **Use Hub-local credentials in phase one.** Target private keys remain on the Hub with strict file permissions. Target host keys are verified using a managed known_hosts file; do not disable host-key checking.
 5. **Reserve a credential-provider interface.** A future Windows Agent Forwarding provider can supply signing operations for outbound SSH without storing target private keys on the Hub. It must not be required for phase-one operation.
@@ -144,3 +144,17 @@ The target list is test data only. Production configuration is operator-owned an
 ## Delivery principle
 
 Implement one milestone at a time, with small commits and executable acceptance checks. Keep protocol gateway correctness (especially SFTP subsystem relay) separate from convenience features such as status UI or advanced automation.
+
+
+### SH-10 — SSH Exec request transparent forwarding — code implemented, N2830 pytest acceptance pending
+
+- Extend shared Target SSH Transport with an explicit `exec` mode while preserving the existing `preflight`, `shell` and `sftp` contracts.
+- Pass the exact SSH_ORIGINAL_COMMAND value as one downstream OpenSSH command argument. Do not parse it, interpolate it into a Hub shell, or execute it locally.
+- Preserve empty command strings and reject values containing NUL.
+- Mirror the inbound PTY decision from sshd's SSH_TTY environment: request a downstream PTY only when the inbound request has one; otherwise use a non-PTY channel.
+- Replace the gateway process with downstream OpenSSH so stdin/stdout/stderr, EOF, backpressure, signals and exit status remain owned by the SSH channel/process path.
+- Keep exact SFTP and agent-refresh markers on their existing dedicated paths; all other exec requests use the generic target exec path.
+- Do not create, attach, inspect or require a SessionBackend for one-shot Exec requests.
+- Add pytest coverage for transport argv, PTY/non-PTY behavior, command fidelity, empty/NUL input, credential-provider policy, reserved-channel dispatch and failure paths.
+
+**Acceptance for this delivery:** code-level pytest only, to be run on N2830 after pulling the SH-10 branch. No sshd/systemd deployment, live target command, MobaXterm, SCP or forwarding acceptance is claimed. Existing persistent shell, SFTP, agent-refresh and SH-06 behavior remains covered by regression tests.

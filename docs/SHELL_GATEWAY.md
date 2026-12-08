@@ -1,6 +1,6 @@
 # SH-04 shell gateway (manual deployment reference)
 
-Status: code delivered; actual OpenSSH, tmux and Windows integration acceptance deferred to SH-09. SH-05 adds SFTP to the same endpoint; arbitrary SSH exec remains rejected. See SFTP_GATEWAY.md.
+Status: code delivered; actual OpenSSH, tmux and Windows integration acceptance deferred to SH-09. SH-05 adds SFTP to the same endpoint; SH-10 forwards generic SSH exec requests to the configured target. See SFTP_GATEWAY.md.
 
 ## Setup boundary
 
@@ -77,4 +77,4 @@ These commands operate on the isolated tmux socket only. The tmux client prefix 
 
 ## Deferred acceptance
 
-Validate sshd -t and key-only authentication, client PTY resize and disconnect/reattach, remote shell PID/cwd/environment unchanged, explicit close and reconnect, multiple client behavior, and negative tests for exec, forwarding, non-PTY and verify SFTP separately per SH-05. Do not mark this complete for MobaXterm until its left-side SFTP browser passes SH-09 end-to-end acceptance.
+Validate sshd -t and key-only authentication, client PTY resize and disconnect/reattach, remote shell PID/cwd/environment unchanged, explicit close and reconnect, multiple client behavior, and successful PTY and non-PTY Exec forwarding, and negative tests for forwarding. Verify SFTP separately per SH-05. Do not mark this complete for MobaXterm until its left-side SFTP browser passes SH-09 end-to-end acceptance.

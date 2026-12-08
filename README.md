@@ -2,7 +2,7 @@
 
 A small, script-oriented SSH workspace gateway for keeping outbound SSH shell sessions alive on an always-on Linux host while preserving target-native SFTP access for Windows clients such as MobaXterm.
 
-> Status: SH-00 through SH-08 code is implemented; SH-09 is the next validation phase; pytest execution and live integration acceptance are deferred to SH-09. Live N2830/QWRT/GPU-13/GPU-14 connectivity checks remain pending deployment on the selected Hub node. The native sshd shell gateway and SFTP relay code are implemented; real client acceptance is pending.
+> Status: SH-00 through SH-08 code is implemented; SH-10 Exec forwarding code is implemented with pytest coverage. N2830 pytest acceptance and SH-09 live integration validation remain pending; no deployment acceptance is claimed.
 
 ## SH-01 capabilities
 
@@ -16,7 +16,7 @@ A small, script-oriented SSH workspace gateway for keeping outbound SSH shell se
 ## SH-02 outbound SSH foundation
 
 - Target aliases resolve exclusively through structured TOML configuration; no implicit ~/.ssh/config or ProxyJump behavior.
-- `transport.build_target_command(config, target_name, mode=...)` shares the same trust and credential policy across preflight, shell and SFTP command construction. Shell process lifecycle is implemented in SH-03/04; SFTP relay in SH-05.
+- `transport.build_target_command(config, target_name, mode=...)` shares the same trust and credential policy across preflight, shell, exec and SFTP command construction. Shell process lifecycle is implemented in SH-03/04; SFTP relay in SH-05.
 - Host-key verification is mandatory, with global or per-target known_hosts files. No automatic acceptance or update of unknown keys.
 - The local key must be a readable regular file owned by the runtime account with no group/other permissions. known_hosts must be readable, owned by root or the runtime account and not group/other writable.
 - Only unattended key authentication is supported in phase one. Encrypted keys that need a passphrase will fail in BatchMode; no fallback to passwords or a forwarded agent.
@@ -39,6 +39,10 @@ ssh-hub session-close n2830-default
 ```
 
 See [docs/SHELL_GATEWAY.md](docs/SHELL_GATEWAY.md) for manual listener setup, initialization profiles, security boundaries and deferred acceptance. SH-05 adds native SFTP to the same logical endpoint; MobaXterm acceptance remains pending.
+
+## SH-10 SSH Exec forwarding
+
+One-shot SSH exec requests (including Remote Monitoring probes) are forwarded to the configured target through the same strict outbound SSH transport. The original command is passed unchanged as a single argument; the Hub does not execute it locally or attach a persistent session. PTY allocation follows the inbound sshd request. The downstream OpenSSH process inherits the SSH channel streams and returns the target command's exit status.
 
 ## SH-05 SFTP relay
 
@@ -106,7 +110,7 @@ See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) and [docs/ARCHITECTURE.
 - The public example config contains aliases only; it does not publish real private-network addresses, usernames, key paths, or credentials.
 - Hub-local keys and forwarded-agent mode are implemented. Each enabled `hub_local` target requires an explicit private `identity_file` and disables ambient SSH-agent use. Agent targets require a live agent socket and may optionally select a public key file. No automatic private-key migration.
 - Host-key checking is mandatory; setting strict_host_key_checking=false is rejected. Unknown or changed target keys must be verified and added by the operator.
-- No database or dashboard is implemented. SH-04 provides a dedicated native sshd shell gateway; SFTP is routed separately; arbitrary SSH exec requests fail closed.
+- No database or dashboard is implemented. SH-04 provides a dedicated native sshd shell gateway; SFTP is routed separately; ordinary SSH exec requests are forwarded to the target without local execution.
 - SFTP subsystem forwarding remains a mandatory core milestone, not replaced by browsing the Hub filesystem.
 
 ## License
