@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 import shutil
 import socket
 import subprocess
@@ -24,7 +25,7 @@ def _version_run(argv, **kwargs):
 def _make_socket(path: Path):
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     server.bind(str(path))
-    server.chmod(0o600)
+    os.chmod(path, 0o600)
     server.listen(4)
     return server
 
