@@ -66,6 +66,7 @@ def test_asyncssh_public_key_auth_accepts_session_selectors(configured, tmp_path
             async def fake_run(session):
                 channel_identities.append(session.gateway.session_identity)
                 session.channel.exit(0)
+                session.channel.close()
 
             monkeypatch.setattr(GatewaySSHSession, "_run", fake_run)
             first_channel = await first_connection.create_process(term_type="xterm")
