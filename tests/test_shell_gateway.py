@@ -77,6 +77,39 @@ def test_distinct_profiles_are_independent(configured):
     assert backend.sessions["work"][-1] == build_profile_command(profile)
 
 
+def test_resume_requires_existing_runtime_and_does_not_create(configured):
+    _, config, _, _ = configured
+    backend = FakeBackend()
+    env = {
+        "SSH_TTY": "/dev/pts/1",
+        "SSH_HUB_SESSION_MODE": "resume",
+        "SSH_HUB_SESSION_ID": "a83f29d17c4e6b908a2d51f3e7c60942",
+        "SSH_HUB_RUNTIME_SESSION": (
+            "g-" + __import__("hashlib").sha256(b"test-default").hexdigest()[:12]
+            + "-a83f29d17c4e6b908a2d51f3e7c60942"
+        ),
+    }
+    from ssh_hub_manager.gateway.shell import dispatch_shell
+    with pytest.raises(Exception, match="does not exist"):
+        dispatch_shell(
+            config, "test-default", environ=env, is_terminal=True,
+            backend_factory=lambda *_: backend,
+        )
+    assert backend.sessions == {}
+    assert backend.attachments == []
+
+
+def test_dispatch_keeps_shared_default_compatibility(configured):
+    _, config, _, _ = configured
+    backend = FakeBackend()
+    assert dispatch_shell(
+        config, "test-default",
+        environ={"SSH_TTY": "/dev/pts/1"},
+        is_terminal=True,
+        backend_factory=lambda *_: backend,
+    ) == 0
+    assert list(backend.sessions) == ["test-default"]
+
 def test_dispatch_requires_pty_and_rejects_exec(configured):
     _, config, _, _ = configured
     def forbidden(*_):

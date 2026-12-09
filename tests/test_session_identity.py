@@ -1,0 +1,87 @@
+from __future__ import annotations
+
+from dataclasses import replace
+import pytest
+
+from ssh_hub_manager.config import load_config
+from ssh_hub_manager.gateway.session_identity import (
+    SessionIdentityError,
+    describe_runtime_name,
+    parse_gateway_username,
+    resolve_session_reference,
+    runtime_name_for_session_id,
+)
+
+
+def test_gateway_username_creates_high_entropy_identity():
+    identity = parse_gateway_username("ssh-hub", "ssh-hub", "n2830-default")
+    assert identity.mode == "create"
+    assert identity.session_id is not None
+    assert len(identity.session_id) == 32
+    assert identity.runtime_name == runtime_name_for_session_id(
+        "n2830-default", identity.session_id
+    )
+
+
+def test_gateway_username_resumes_exact_identity():
+    session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
+    identity = parse_gateway_username(
+        f"ssh-hub+{session_id}", "ssh-hub", "n2830-default"
+    )
+    assert identity.mode == "resume"
+    assert identity.session_id == session_id
+    assert identity.runtime_name == runtime_name_for_session_id(
+        "n2830-default", session_id
+    )
+
+
+def test_gateway_username_selects_explicit_shared_identity():
+    identity = parse_gateway_username(
+        "ssh-hub+shared", "ssh-hub", "n2830-default"
+    )
+    assert identity.mode == "shared"
+    assert identity.session_id is None
+    assert identity.runtime_name == "n2830-default"
+
+
+@pytest.mark.parametrize("username", [
+    "other-user",
+    "ssh-hub+short",
+    "ssh-hub+" + "A" * 32,
+    "ssh-hub+../etc/passwd",
+    "ssh-hub+shared+extra",
+])
+def test_gateway_username_rejects_invalid_selectors(username):
+    with pytest.raises(SessionIdentityError):
+        parse_gateway_username(username, "ssh-hub", "n2830-default")
+
+
+def test_runtime_names_are_scoped_by_configured_session():
+    session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
+    assert runtime_name_for_session_id("alpha", session_id) != (
+        runtime_name_for_session_id("beta", session_id)
+    )
+    assert len(runtime_name_for_session_id("x" * 64, session_id)) <= 64
+
+
+def test_cli_reference_round_trip(configured):
+    path, config, _, _ = configured
+    session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
+    runtime_name = runtime_name_for_session_id("test-default", session_id)
+    assert resolve_session_reference(
+        config, f"test-default+{session_id}"
+    ) == ("test-default", runtime_name)
+    assert resolve_session_reference(
+        config, "test-default+shared"
+    ) == ("test-default", "test-default")
+    assert describe_runtime_name(config, runtime_name) == (
+        "test-default", f"test-default+{session_id}"
+    )
+
+
+def test_cli_reference_rejects_unknown_or_malformed_id(configured):
+    _, config, _, _ = configured
+    with pytest.raises(SessionIdentityError):
+        resolve_session_reference(config, "test-default+not-a-ticket")
+    with pytest.raises(SessionIdentityError):
+        resolve_session_reference(config, "missing+shared")

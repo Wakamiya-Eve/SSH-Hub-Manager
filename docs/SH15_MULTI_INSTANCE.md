@@ -1,0 +1,100 @@
+# SH-15 — Identity-based independent persistent terminals
+
+Status: core implementation started; automated and live acceptance pending.
+
+## Goal
+
+Each new frontend SSH transport creates one independent persistent shell. The
+Session ID printed on first shell use is saved in the corresponding MobaXterm
+profile username. Reconnecting with that ID resumes exactly that runtime.
+The explicit `+shared` selector retains the legacy configured shared runtime.
+
+This milestone does not change SH-14 terminal restoration, the dtach observer,
+RAW replay, or RAW/TXT transcript conversion.
+
+## Identity contract
+
+For a configured gateway account `ssh-hub` and configured Session
+`n2830-default`:
+
+| Frontend username | Mode | Runtime behavior |
+|---|---|---|
+| `ssh-hub` | CREATE | Generate a 128-bit random Session ID and a new runtime |
+| `ssh-hub+<32 lowercase hex>` | RESUME | Attach only if that exact runtime already exists |
+| `ssh-hub+shared` | SHARED | Use the legacy configured runtime name |
+
+The ID is a locator, not an authentication credential. Public-key-only
+authentication and the existing authorized_keys restrictions remain in force.
+Anyone possessing an authorized key for the gateway account can select a
+known Session ID; this release does not implement per-session owner ACLs.
+
+A CREATE identity is generated once per authenticated frontend SSH transport,
+so multiple Shell channels on the same transport select the same runtime.
+Separate frontend SSH transports using the bare account create separate
+runtimes. SFTP, Exec, forwarding and X11 routing continue to use the configured
+Session and do not consume the persistent-shell identity.
+
+## Runtime naming
+
+A dynamic runtime is named:
+
+`g-<first 12 hex chars of SHA256(configured-session)>-<32 hex Session ID>`
+
+The result is deterministic, valid under the existing backend session-name
+contract, and at most 47 characters. The legacy shared runtime retains the
+configured Session name and is not migrated.
+
+No database, background registry, or additional resident service is introduced.
+The configured Session remains the source of target, profile, credential and
+logging policy. Runtime name is used only for PTY lifecycle, Replay and transcript
+storage.
+
+## Strict resume
+
+RESUME must never call create-on-missing. If the runtime is absent, the gateway
+returns an explicit failure. It must not silently start a replacement shell,
+because that would falsely imply that the previous process/environment survived.
+
+CREATE and SHARED use the existing create-once coordinator behavior.
+
+## Operator commands
+
+The CLI accepts either a configured name (legacy shared runtime) or
+`<configured-name>+<Session ID>` for dynamic instances:
+
+```bash
+hub session-list
+hub session-status n2830-default+<Session-ID>
+hub session-log-status n2830-default+<Session-ID>
+hub session-archive n2830-default+<Session-ID> --no-clear
+hub session-detach n2830-default+<Session-ID>
+hub session-close n2830-default+<Session-ID>
+```
+
+## Milestones
+
+- **SH15-01 — Identity contract:** mode semantics, high-entropy ID, runtime
+  naming, CLI reference format, strict resume and compatibility boundaries.
+- **SH15-02 — Gateway identity:** parse username during authentication, bind
+  identity to the frontend SSH transport, display the assigned ID on CREATE.
+- **SH15-03 — Runtime mapping:** route Shell through the configured Session
+  policy while selecting the mapped dynamic runtime.
+- **SH15-04 — Lifecycle and transcripts:** list, status, archive, detach, close
+  and log status resolve dynamic references to the same runtime.
+- **SH15-05 — Automated regression:** independent runtimes, same-transport
+  multiple channels, strict resume, shared compatibility, logging/Replay
+  isolation, SFTP/Exec non-regression, and invalid username rejection.
+- **SH15-06 — MobaXterm acceptance:** create two profiles, save each assigned
+  username, verify independent cwd/process/environment, disconnect and resume
+  each, test gateway restart persistence, and verify explicit shared mode.
+
+## Security and compatibility notes
+
+The Session ID is not a second authentication factor. The authorized_keys file
+continues to decide which public keys may connect. Since all authorized keys
+currently share one Hub account, this release provides identity separation, not
+multi-user authorization or private ownership. A future owner-ACL feature would
+need a separately authenticated principal and an explicit authorization policy.
+
+The gateway strips client-supplied `SSH_HUB_SESSION_*` variables before adding
+its own internal routing values. Only shell channels receive those values.
