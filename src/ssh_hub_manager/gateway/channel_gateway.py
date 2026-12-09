@@ -34,7 +34,12 @@ from ..models import HubConfig
 from ..transport import SSHTransportError, validate_known_hosts_file
 from .shell import GatewayError, resolve_session
 from .sftp import SFTP_COMMAND
-from .session_identity import SessionIdentity, SessionIdentityError, parse_gateway_username
+from .session_identity import (
+    SessionIdentity,
+    SessionIdentityError,
+    parse_gateway_username,
+    validate_runtime_namespaces,
+)
 
 
 def _secure_file(path: Path, label: str, *, private: bool = False) -> None:
@@ -76,6 +81,10 @@ def _secure_directory(path: Path, label: str) -> None:
 
 def check_gateway(config: HubConfig, name: str, host_key: Path) -> None:
     """Validate listener, host-key, client-key and target trust prerequisites."""
+    try:
+        validate_runtime_namespaces(config)
+    except SessionIdentityError as exc:
+        raise GatewayError(str(exc)) from exc
     session = resolve_session(config, name)
     if session.listen_port is None or not 1024 <= session.listen_port <= 65535:
         raise GatewayError("channel gateway requires a listen_port between 1024 and 65535")

@@ -38,10 +38,14 @@ Session and do not consume the persistent-shell identity.
 
 A dynamic runtime is named:
 
-`g-<first 24 hex chars of SHA256(configured-session)>-<32 hex Session ID>`
+`g-<first 10 hex chars of SHA256(configured-session)>-<32 hex Session ID>`
 
-The result uses a 96-bit configured-session namespace prefix, is deterministic,
-valid under the existing backend session-name contract, and at most 59 characters.
+The result uses a 40-bit configured-session namespace prefix plus the full
+128-bit Session ID. It is deterministic, valid under the existing backend
+session-name contract, and at most 45 characters. The Hub rejects a configured
+namespace collision at Gateway startup. This length also keeps the default
+`~/.local/state/ssh-hub-manager/dtach` Unix socket path within the existing
+100-byte dtach path limit.
 The legacy shared runtime retains the configured Session name and is not migrated.
 
 No database, background registry, or additional resident service is introduced.

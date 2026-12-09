@@ -15,7 +15,7 @@ from ..models import HubConfig
 
 SessionMode = Literal["create", "resume", "shared"]
 SESSION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
-_RUNTIME_NAME_PATTERN = re.compile(r"^g-([0-9a-f]{24})-([0-9a-f]{32})$")
+_RUNTIME_NAME_PATTERN = re.compile(r"^g-([0-9a-f]{10})-([0-9a-f]{32})$")
 
 
 class SessionIdentityError(ValueError):
@@ -30,7 +30,7 @@ class SessionIdentity:
 
 
 def _runtime_prefix(configured_session: str) -> str:
-    digest = hashlib.sha256(configured_session.encode("utf-8")).hexdigest()[:24]
+    digest = hashlib.sha256(configured_session.encode("utf-8")).hexdigest()[:10]
     return f"g-{digest}-"
 
 
@@ -39,6 +39,20 @@ def runtime_name_for_session_id(configured_session: str, session_id: str) -> str
     if not SESSION_ID_PATTERN.fullmatch(session_id):
         raise SessionIdentityError("Session ID must be 32 lowercase hexadecimal characters")
     return _runtime_prefix(configured_session) + session_id
+
+
+def validate_runtime_namespaces(config: HubConfig) -> None:
+    """Reject truncated namespace-hash collisions within one Hub configuration."""
+    owners: dict[str, str] = {}
+    for configured_session in config.sessions:
+        prefix = _runtime_prefix(configured_session)
+        previous = owners.get(prefix)
+        if previous is not None and previous != configured_session:
+            raise SessionIdentityError(
+                "configured Session runtime namespace collision: "
+                f"{previous!r} and {configured_session!r}"
+            )
+        owners[prefix] = configured_session
 
 
 def parse_gateway_username(
@@ -97,9 +111,14 @@ def resolve_session_reference(
 
     match = _RUNTIME_NAME_PATTERN.fullmatch(reference)
     if match:
-        for name in config.sessions:
-            if _runtime_prefix(name) == f"g-{match.group(1)}-":
-                return name, reference
+        matches = [
+            name for name in config.sessions
+            if _runtime_prefix(name) == f"g-{match.group(1)}-"
+        ]
+        if len(matches) == 1:
+            return matches[0], reference
+        if len(matches) > 1:
+            raise SessionIdentityError("ambiguous Runtime namespace; configured hash collision")
 
     raise SessionIdentityError(f"unknown session reference: {reference}")
 
@@ -115,9 +134,12 @@ def describe_runtime_name(
     if match:
         prefix = f"g-{match.group(1)}-"
         session_id = match.group(2)
-        for name in config.sessions:
-            if _runtime_prefix(name) == prefix:
-                return name, f"{name}+{session_id}"
+        matches = [name for name in config.sessions if _runtime_prefix(name) == prefix]
+        if len(matches) == 1:
+            name = matches[0]
+            return name, f"{name}+{session_id}"
+        if len(matches) > 1:
+            raise SessionIdentityError("ambiguous Runtime namespace; configured hash collision")
 
     return None, runtime_name
 
