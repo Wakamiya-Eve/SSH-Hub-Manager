@@ -10,10 +10,11 @@ import time
 import uuid
 from pathlib import Path
 
-from ssh_hub_manager.backends.base import SessionState
+from ssh_hub_manager.backends.base import BackendError, SessionState
 from ssh_hub_manager.backends.dtach_runtime import DtachSessionRuntime
 from ssh_hub_manager.dtach_output import DtachPTYOutputTap, replay_socket_path
 from ssh_hub_manager.terminal_replay import DtachReplayBuffer
+from ssh_hub_manager.gateway.session_identity import runtime_name_for_session_id
 
 
 def _version_run(argv, **kwargs):
@@ -27,6 +28,7 @@ def _make_socket(path: Path):
     server.bind(str(path))
     os.chmod(path, 0o600)
     server.listen(4)
+    server.settimeout(5)
     return server
 
 
@@ -53,8 +55,12 @@ def test_dynamic_runtime_replay_and_concurrent_observer_start_are_isolated(
         poll_interval=0.01,
     )
     names = (
-        "g-0123456789-a83f29d17c4e6b908a2d51f3e7c60942",
-        "g-0123456789-c194e72b63a18f0d9e572ac4016b8357",
+        runtime_name_for_session_id(
+            "test-default", "a83f29d17c4e6b908a2d51f3e7c60942"
+        ),
+        runtime_name_for_session_id(
+            "test-default", "c194e72b63a18f0d9e572ac4016b8357"
+        ),
     )
     monkeypatch.setattr(runtime, "health", lambda name: SessionState(name, 0))
 
@@ -158,10 +164,10 @@ def test_dynamic_runtime_replay_and_concurrent_observer_start_are_isolated(
             send_live[name].set()
             try:
                 replay.stop(name)
-            except Exception:
-                pass
+            except BackendError as exc:
+                errors.append((name, exc))
         for thread in threads:
-            thread.join(timeout=3)
+            thread.join(timeout=6)
         for server in servers.values():
             server.close()
         shutil.rmtree(state_dir, ignore_errors=True)
