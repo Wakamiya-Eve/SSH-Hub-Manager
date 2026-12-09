@@ -9,6 +9,12 @@ Session ID printed on first shell use is saved in the corresponding MobaXterm
 profile username. Reconnecting with that ID resumes exactly that runtime.
 The explicit `+shared` selector retains the legacy configured shared runtime.
 
+**Compatibility change:** after SH15 is deployed, the bare username no longer
+reattaches to the legacy shared runtime; it creates a new independent runtime.
+To keep using the old shared shell, change the MobaXterm profile username to
+`ssh-hub+shared` (or the actual configured gateway account plus `+shared`).
+The old configured runtime is not renamed or migrated.
+
 This milestone does not change SH-14 terminal restoration, the dtach observer,
 RAW replay, or RAW/TXT transcript conversion.
 
