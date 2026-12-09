@@ -91,6 +91,7 @@ def _session_env(configured_name, session_id, mode):
     from ssh_hub_manager.gateway.session_identity import runtime_name_for_session_id
     return {
         "SSH_TTY": "/dev/pts/1",
+        "SSH_HUB_ALLOWED_USER": "ssh-hub",
         "SSH_HUB_SESSION_MODE": mode,
         "SSH_HUB_SESSION_ID": session_id,
         "SSH_HUB_RUNTIME_SESSION": runtime_name_for_session_id(

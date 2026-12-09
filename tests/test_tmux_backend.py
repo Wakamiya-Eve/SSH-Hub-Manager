@@ -72,6 +72,10 @@ def test_detach_and_terminate(backend):
 def test_socket_isolation_and_argv_quoting(backend, monkeypatch):
     b, fake = backend
     monkeypatch.setenv("TMUX", "other")
+    monkeypatch.setenv("SSH_HUB_ALLOWED_USER", "ssh-hub")
+    monkeypatch.setenv("SSH_HUB_SESSION_MODE", "create")
+    monkeypatch.setenv("SSH_HUB_RUNTIME_SESSION", "g-test-id")
+    monkeypatch.setenv("SSH_HUB_SESSION_ID", "a" * 32)
     b.ensure_session("lab", lambda: ["ssh", "user@host", "echo a; echo b"])
     argv, kwargs = next((a, k) for a, k in fake.calls if a[5] == "new-session")
     assert argv[:5] == ["/usr/bin/tmux", "-S", str(b.socket), "-f", str(b.config_file)]
@@ -79,6 +83,7 @@ def test_socket_isolation_and_argv_quoting(backend, monkeypatch):
     assert "unbind-key -a -T root" in b.config_file.read_text()
     assert argv[-1] == "exec ssh user@host 'echo a; echo b'"
     assert "TMUX" not in kwargs["env"]
+    assert not any(key.startswith("SSH_HUB_") for key in kwargs["env"])
 
 
 @pytest.mark.parametrize("name", ["-bad", "a:b", "a.b", "a b", "a;exit", ""])

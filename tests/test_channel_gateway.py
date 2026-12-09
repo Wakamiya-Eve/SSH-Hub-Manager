@@ -396,12 +396,14 @@ def test_shell_child_environment_receives_transport_identity_only_for_shell(
     session._tty_name = "/dev/pts/5"
     session.term_type = "xterm"
     env = session._child_environment()
+    assert env["SSH_HUB_ALLOWED_USER"] == "hubuser"
     assert env["SSH_HUB_SESSION_MODE"] == "create"
     assert env["SSH_HUB_RUNTIME_SESSION"] == identity.runtime_name
     assert env["SSH_HUB_SESSION_ID"] == identity.session_id
 
     session.kind = "exec"
     env = session._child_environment()
+    assert "SSH_HUB_ALLOWED_USER" not in env
     assert "SSH_HUB_SESSION_MODE" not in env
     assert "SSH_HUB_RUNTIME_SESSION" not in env
     assert "SSH_HUB_SESSION_ID" not in env

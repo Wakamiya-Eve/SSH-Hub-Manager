@@ -98,14 +98,23 @@ def open_session(
 
     announce = None
     if session_mode == "create" and session_id is not None:
+        allowed_user = env.get("SSH_HUB_ALLOWED_USER")
+        if not allowed_user:
+            raise GatewayError("gateway did not provide the trusted frontend SSH username")
+
         def announce() -> None:
-            print(
-                f"\r\n[SSH Hub] Assigned Session ID: {session_id}\r\n"
-                f"[SSH Hub] Save this SSH username in this MobaXterm profile "
-                f"to reconnect: {os.environ.get('SSH_HUB_ALLOWED_USER', 'ssh-hub')}+{session_id}\r\n",
-                file=sys.stderr,
-                flush=True,
-            )
+            try:
+                print(
+                    f"\r\n[SSH Hub] Assigned Session ID: {session_id}\r\n"
+                    f"[SSH Hub] Save this SSH username in this MobaXterm profile "
+                    f"to reconnect: {allowed_user}+{session_id}\r\n",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            except OSError:
+                # A client may disconnect while the Runtime is being prepared.
+                # The persistent Runtime remains valid and can still be resumed.
+                return
 
     # CREATE reuses its transport identity for additional shell channels;
     # SHARED preserves the legacy configured runtime. The identity banner is

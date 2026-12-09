@@ -212,6 +212,13 @@ class DtachSessionRuntime:
         env.pop("TMUX", None)
         env.pop("TMUX_PANE", None)
         env.pop("SSH_AUTH_SOCK", None)
+        for key in (
+            "SSH_HUB_ALLOWED_USER",
+            "SSH_HUB_SESSION_MODE",
+            "SSH_HUB_RUNTIME_SESSION",
+            "SSH_HUB_SESSION_ID",
+        ):
+            env.pop(key, None)
         if self.require_running:
             runtime_dir = f"/run/user/{os.getuid()}"
             env["XDG_RUNTIME_DIR"] = runtime_dir

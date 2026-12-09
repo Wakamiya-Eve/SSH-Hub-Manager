@@ -722,6 +722,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         # Never inherit operator/client-controlled values for the internal
         # Session routing contract.
         for key in (
+            "SSH_HUB_ALLOWED_USER",
             "SSH_HUB_SESSION_MODE",
             "SSH_HUB_RUNTIME_SESSION",
             "SSH_HUB_SESSION_ID",

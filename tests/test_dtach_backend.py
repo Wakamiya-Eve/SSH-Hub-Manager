@@ -104,6 +104,24 @@ def test_factory_selects_dtach_backend(monkeypatch, tmp_path):
     assert backend.args == (tmp_path, "dtach", True)
 
 
+def test_dtach_runtime_environment_drops_gateway_session_identity(tmp_path, monkeypatch):
+    runtime = DtachSessionRuntime(
+        tmp_path,
+        which=lambda _: "/usr/bin/dtach",
+        run=version_run,
+    )
+    for key, value in {
+        "SSH_HUB_ALLOWED_USER": "ssh-hub",
+        "SSH_HUB_SESSION_MODE": "create",
+        "SSH_HUB_RUNTIME_SESSION": "g-test",
+        "SSH_HUB_SESSION_ID": "a" * 32,
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    env = runtime._env()
+    assert not any(key.startswith("SSH_HUB_") for key in env)
+
+
 def test_managed_dtach_runtime_create_once_list_and_terminate(tmp_path):
     fake = FakeSystemd()
     runtime = DtachSessionRuntime(
