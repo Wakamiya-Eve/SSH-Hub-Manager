@@ -292,6 +292,80 @@ def test_bridge_streams_preserves_raw_bytes_and_half_closes():
     asyncio.run(run())
 
 
+
+def test_gateway_authentication_selects_session_identity(configured, tmp_path):
+    _, config, _, _ = configured
+    server = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "Xauthority"
+    )
+
+    assert server.begin_auth("hubuser") is True
+    assert server.public_key_auth_supported() is True
+    first = server.session_identity
+    assert first.mode == "create"
+    assert len(first.session_id) == 32
+
+    assert server.begin_auth(f"hubuser+{first.session_id}") is True
+    assert server.public_key_auth_supported() is True
+    assert server.session_identity.mode == "resume"
+    assert server.session_identity.runtime_name == first.runtime_name
+
+    assert server.begin_auth("hubuser+shared") is True
+    assert server.public_key_auth_supported() is True
+    assert server.session_identity.mode == "shared"
+    assert server.session_identity.runtime_name == "test-default"
+
+    assert server.begin_auth("other-user") is True
+    assert server.public_key_auth_supported() is False
+    assert server.session_requested() is False
+
+
+def test_shell_child_environment_receives_transport_identity_only_for_shell(
+    configured, tmp_path
+):
+    _, config, _, _ = configured
+    server = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "Xauthority"
+    )
+    server.begin_auth("hubuser")
+    identity = server.session_identity
+
+    class Channel:
+        def get_environment(self):
+            return {
+                "SSH_HUB_SESSION_MODE": "resume",
+                "SSH_HUB_RUNTIME_SESSION": "attacker-controlled",
+                "SSH_HUB_SESSION_ID": "attacker-controlled",
+                "LANG": "C.UTF-8",
+            }
+
+        def get_agent_path(self):
+            return None
+
+        def get_x11_display(self):
+            return None
+
+        def get_extra_info(self, name):
+            return None
+
+    session = gateway.GatewaySSHSession(server)
+    session.channel = Channel()
+    session.kind = "shell"
+    session._pty = True
+    session._tty_name = "/dev/pts/5"
+    session.term_type = "xterm"
+    env = session._child_environment()
+    assert env["SSH_HUB_SESSION_MODE"] == "create"
+    assert env["SSH_HUB_RUNTIME_SESSION"] == identity.runtime_name
+    assert env["SSH_HUB_SESSION_ID"] == identity.session_id
+
+    session.kind = "exec"
+    env = session._child_environment()
+    assert "SSH_HUB_SESSION_MODE" not in env
+    assert "SSH_HUB_RUNTIME_SESSION" not in env
+    assert "SSH_HUB_SESSION_ID" not in env
+
+
 def test_session_request_dispatch_accepts_only_shell_exec_and_sftp(configured, tmp_path):
     _, config, _, _ = configured
     server = gateway.GatewaySSHServer(config, "test-default", "hubuser", tmp_path / "Xauthority")
