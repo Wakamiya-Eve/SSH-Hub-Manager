@@ -108,9 +108,10 @@ def test_dynamic_runtime_replay_and_concurrent_observer_start_are_isolated(
         return real_popen(argv, **kwargs)
 
     monkeypatch.setattr(runtime, "_popen", counted_popen)
+    output_tap = DtachPTYOutputTap(runtime)
     replay = DtachReplayBuffer(
         runtime,
-        DtachPTYOutputTap(runtime),
+        output_tap,
         ready_timeout=5,
         poll_interval=0.01,
     )
@@ -164,6 +165,8 @@ def test_dynamic_runtime_replay_and_concurrent_observer_start_are_isolated(
             send_live[name].set()
             try:
                 replay.stop(name)
+                if output_tap.active_id(name) is not None:
+                    errors.append((name, "observer remained active after stop"))
             except BackendError as exc:
                 errors.append((name, exc))
         for thread in threads:
