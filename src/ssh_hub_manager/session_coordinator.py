@@ -12,6 +12,7 @@ from .backends.base import (
 
 if TYPE_CHECKING:
     from .backends.base import PTYOutputTap, SessionHistory, SessionRuntime
+from .backends.base import BackendError
 from .session_log import LogError, LogSpec
 from .transcript_service import Recording, TranscriptService
 
@@ -89,6 +90,18 @@ class SessionCoordinator:
         # The selected adapter owns per-client restoration. The callback
         # performs exactly one runtime attach; RAW_REPLAY may suppress its
         # stdout while the observer stream supplies the ordered display bytes.
+        return self.terminal_restorer.attach(
+            name,
+            lambda stdout: self.runtime.attach(name, stdout=stdout),
+        )
+
+    def attach_existing_session(self, name: str) -> int:
+        """Attach to an existing runtime without creating a replacement."""
+        if self.runtime.health(name) is None:
+            raise BackendError(
+                f"persistent session does not exist; refusing to create a replacement: {name}"
+            )
+        self.terminal_restorer.prepare(name)
         return self.terminal_restorer.attach(
             name,
             lambda stdout: self.runtime.attach(name, stdout=stdout),

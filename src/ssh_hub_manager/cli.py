@@ -15,6 +15,12 @@ from .models import SessionBackendConfig
 from .preflight import preflight_targets
 from .backends import BackendError, create_backend
 from .gateway.shell import GatewayError, dispatch_shell, open_session, resolve_session
+from .gateway.session_identity import (
+    SessionIdentityError,
+    describe_runtime_name,
+    resolve_session_reference,
+    session_reference_for_runtime,
+)
 from .credentials import CredentialProviderError
 from .agent import agent_status, refresh_agent
 from .gateway.listener import render_listener_config
@@ -181,17 +187,33 @@ def main(argv: list[str] | None = None) -> int:
                              host_key=args.host_key, sshd_path=args.sshd))
                 print(args.output)
                 return 0
-            if args.session is not None and args.session not in config.sessions:
-                raise GatewayError("unknown configured session")
             backend = create_backend(config.session_backend, config.hub.state_dir,
                                      require_running=config.hub.require_backend_service)
             live = {state.name: state for state in backend.list_sessions()}
-            for name in ([args.session] if args.session else sorted(config.sessions)):
-                session = config.sessions[name]
-                state = live.get(name)
+
+            if args.session is not None:
+                configured_name, runtime_name = resolve_session_reference(config, args.session)
+                entries = [(configured_name, runtime_name, session_reference_for_runtime(config, runtime_name))]
+            else:
+                entries = [
+                    (name, name, f"{name}+shared")
+                    for name in sorted(config.sessions)
+                ]
+                for runtime_name in sorted(live):
+                    configured_name, reference = describe_runtime_name(config, runtime_name)
+                    if configured_name is not None and runtime_name != configured_name:
+                        entries.append((configured_name, runtime_name, reference))
+                    elif configured_name is None:
+                        print(f"{reference} target=unknown runtime={runtime_name} "
+                              f"present=True attached={live[runtime_name].attached_clients}")
+
+            for configured_name, runtime_name, reference in entries:
+                session = config.sessions[configured_name]
+                state = live.get(runtime_name)
                 target = config.targets[session.target]
-                print(f"{name} target={session.target} enabled={target.enabled} "
-                      f"port={session.listen_port or '-'} present={state is not None} "
+                print(f"{reference} target={session.target} enabled={target.enabled} "
+                      f"port={session.listen_port or '-'} runtime={runtime_name} "
+                      f"present={state is not None} "
                       f"attached={state.attached_clients if state else 0} logging={session.logging}")
             return 0
         except (BackendError, GatewayError, OSError, ValueError) as exc:
@@ -213,11 +235,10 @@ def main(argv: list[str] | None = None) -> int:
                     raise GatewayError("session-open requires a terminal")
                 return open_session(config, args.session)
             if args.command in {"session-archive", "session-log-status"}:
-                if args.session not in config.sessions:
-                    raise GatewayError("unknown configured session")
+                _, runtime_name = resolve_session_reference(config, args.session)
                 spec = LogSpec(config.hub.log_dir, config.log_settings)
                 if args.command == "session-log-status":
-                    for instance, status in TranscriptService.status(spec, args.session):
+                    for instance, status in TranscriptService.status(spec, runtime_name):
                         print(f"{instance} {status}")
                     return 0
                 backend = create_backend(config.session_backend, config.hub.state_dir,
@@ -229,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
                     # dtach has no retained history; its default archive is storage-only.
                     clear_history = False
                 for path in backend.coordinator.archive(
-                    args.session, spec, clear_history=clear_history,
+                    runtime_name, spec, clear_history=clear_history,
                     clear_screen=args.clear_screen,
                 ):
                     print(path)
@@ -239,11 +260,14 @@ def main(argv: list[str] | None = None) -> int:
                                          require_running=config.hub.require_backend_service)
             if args.command == "session-list":
                 for state in backend.list_sessions():
-                    print(f"{state.name} attached={state.attached_clients}")
-            elif args.command == "session-detach":
-                backend.detach(args.session)
-            else:
-                backend.terminate(args.session)
+                    reference = session_reference_for_runtime(config, state.name)
+                    print(f"{reference} runtime={state.name} attached={state.attached_clients}")
+            elif args.command in {"session-detach", "session-close"}:
+                _, runtime_name = resolve_session_reference(config, args.session)
+                if args.command == "session-detach":
+                    backend.detach(runtime_name)
+                else:
+                    backend.terminate(runtime_name)
             return 0
         except (BackendError, GatewayError, CredentialProviderError, LogError, ValueError, OSError) as exc:
             print(f"[FAIL] {exc}", file=sys.stderr)

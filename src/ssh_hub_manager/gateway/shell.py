@@ -7,12 +7,14 @@ import sys
 from typing import Mapping
 
 from ..backends import BackendError, create_backend
+from ..backends.base import validate_session_name
 from ..models import HubConfig, Session
 from ..profiles import build_profile_command
 from ..transport import build_target_command
 from ..session_log import LogSpec
 from ..agent import uses_agent, refresh_agent, select_agent
 from ..credentials import CredentialProviderError
+from .session_identity import SessionIdentityError, runtime_name_for_session_id
 
 
 class GatewayError(ValueError):
@@ -30,9 +32,31 @@ def resolve_session(config: HubConfig, name: str) -> Session:
     return session
 
 
-def open_session(config: HubConfig, name: str, *, backend_factory=create_backend,
-                 environ: Mapping[str, str] | None = None) -> int:
+def open_session(
+    config: HubConfig,
+    name: str,
+    *,
+    runtime_name: str | None = None,
+    session_mode: str = "shared",
+    backend_factory=create_backend,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    """Open a persistent runtime while keeping target policy on the configured name.
+
+    CREATE and SHARED may create a missing runtime. RESUME is strict: it must
+    attach to an existing runtime and must never silently replace a lost shell.
+    """
     session = resolve_session(config, name)
+    runtime_name = session.name if runtime_name is None else runtime_name
+    if session_mode not in {"create", "resume", "shared"}:
+        raise GatewayError("invalid SSH Hub Session mode")
+    if session_mode == "shared" and runtime_name != session.name:
+        raise GatewayError("shared Session must use its configured runtime name")
+    try:
+        validate_session_name(runtime_name)
+    except BackendError as exc:
+        raise GatewayError(str(exc)) from exc
+
     if config.hub.require_backend_service:
         backend = backend_factory(config.session_backend, config.hub.state_dir, require_running=True)
     else:
@@ -40,8 +64,8 @@ def open_session(config: HubConfig, name: str, *, backend_factory=create_backend
 
     env = os.environ if environ is None else environ
     current = env.get("SSH_AUTH_SOCK")
-    # Refresh even on attach, but a failed/missing agent cannot invalidate an
-    # already authenticated shell. New connections fail closed in launch().
+    # Credential and target policy always use the Configured Session name,
+    # never the dynamic Runtime name.
     socket = None
     refresh_error = None
     agent_disabled = env.get("SSH_HUB_AGENT_DISABLED") == "1"
@@ -68,9 +92,11 @@ def open_session(config: HubConfig, name: str, *, backend_factory=create_backend
         )
 
     log = LogSpec(config.hub.log_dir, config.log_settings) if session.logging else None
-    # The coordinator owns creation, recorder readiness and attach ordering.
-    # It never rebuilds a session that already exists.
-    return backend.coordinator.open_session(session.name, launch, log_spec=log)
+    if session_mode == "resume":
+        return backend.coordinator.attach_existing_session(runtime_name)
+    # CREATE reuses its own transport identity for additional shell channels;
+    # SHARED preserves the legacy configured runtime.
+    return backend.coordinator.open_session(runtime_name, launch, log_spec=log)
 
 
 def dispatch_shell(config: HubConfig, name: str, *,
@@ -88,4 +114,29 @@ def dispatch_shell(config: HubConfig, name: str, *,
         raise GatewayError("SSH exec/subsystem requests are not supported by the shell handler")
     if not env.get("SSH_TTY") or not terminal:
         raise GatewayError("an SSH PTY is required for a persistent shell")
-    return open_session(config, name, backend_factory=backend_factory, environ=env)
+
+    mode = env.get("SSH_HUB_SESSION_MODE", "shared")
+    runtime_name = env.get("SSH_HUB_RUNTIME_SESSION", name)
+    session_id = env.get("SSH_HUB_SESSION_ID")
+
+    if mode in {"create", "resume"}:
+        try:
+            expected_runtime = runtime_name_for_session_id(name, session_id or "")
+        except SessionIdentityError as exc:
+            raise GatewayError(str(exc)) from exc
+        if runtime_name != expected_runtime:
+            raise GatewayError("SSH Hub Session ID does not match its Runtime name")
+    elif mode == "shared":
+        if runtime_name != name or session_id is not None:
+            raise GatewayError("invalid shared Session routing metadata")
+    else:
+        raise GatewayError("invalid SSH Hub Session mode")
+
+    return open_session(
+        config,
+        name,
+        runtime_name=runtime_name,
+        session_mode=mode,
+        backend_factory=backend_factory,
+        environ=env,
+    )

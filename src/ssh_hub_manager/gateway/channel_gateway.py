@@ -34,6 +34,7 @@ from ..models import HubConfig
 from ..transport import SSHTransportError, validate_known_hosts_file
 from .shell import GatewayError, resolve_session
 from .sftp import SFTP_COMMAND
+from .session_identity import SessionIdentity, SessionIdentityError, parse_gateway_username
 
 
 def _secure_file(path: Path, label: str, *, private: bool = False) -> None:
@@ -269,6 +270,11 @@ class GatewaySSHServer(asyncssh.SSHServer):
         self.xauth_path = xauth_path
         self.connection: Any = None
         self._username: str | None = None
+        # Direct construction defaults to the legacy shared session. Real SSH
+        # transports replace this during begin_auth() before channel requests.
+        self.session_identity: SessionIdentity | None = SessionIdentity(
+            "shared", None, session_name
+        )
         self._target_connection: Any = None
         self._target_monitor_task: asyncio.Task | None = None
         self._connect_lock = asyncio.Lock()
@@ -299,12 +305,22 @@ class GatewaySSHServer(asyncssh.SSHServer):
 
     def begin_auth(self, username: str) -> bool:
         self._username = username
+        try:
+            self.session_identity = parse_gateway_username(
+                username, self.allowed_user, self.session_name
+            )
+        except SessionIdentityError:
+            self.session_identity = None
         return True
 
     def public_key_auth_supported(self) -> bool:
-        return self._username == self.allowed_user
+        # The username selects a Session identity; public-key verification
+        # remains the only authentication mechanism.
+        return self.session_identity is not None
 
     def session_requested(self) -> Any:
+        if self.session_identity is None:
+            return False
         # A key-level forced command would bypass the fixed gateway dispatcher.
         # Refuse it rather than silently executing an unexpected Hub command.
         if self.connection is not None:
@@ -685,6 +701,14 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
 
     def _child_environment(self) -> dict[str, str]:
         env = os.environ.copy()
+        # Never inherit operator/client-controlled values for the internal
+        # Session routing contract.
+        for key in (
+            "SSH_HUB_SESSION_MODE",
+            "SSH_HUB_RUNTIME_SESSION",
+            "SSH_HUB_SESSION_ID",
+        ):
+            env.pop(key, None)
         for key, value in self.channel.get_environment().items():
             if key == "LANG" or key.startswith("LC_"):
                 env[key] = value
@@ -703,6 +727,15 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
             env["SSH_ORIGINAL_COMMAND"] = SFTP_COMMAND
         else:
             env.pop("SSH_ORIGINAL_COMMAND", None)
+
+        # Only persistent Shell requests consume Session identity. SFTP and
+        # Exec continue to use the configured target without a runtime PTY.
+        if self.kind == "shell" and self.gateway.session_identity is not None:
+            identity = self.gateway.session_identity
+            env["SSH_HUB_SESSION_MODE"] = identity.mode
+            env["SSH_HUB_RUNTIME_SESSION"] = identity.runtime_name
+            if identity.session_id is not None:
+                env["SSH_HUB_SESSION_ID"] = identity.session_id
 
         restricted = (
             self.gateway.connection is not None
@@ -810,6 +843,17 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
             self.channel.write_stderr(b"an SSH PTY is required for a persistent shell\n")
             self.channel.exit(1)
             return
+
+        if self.kind == "shell":
+            identity = self.gateway.session_identity
+            if identity is not None and identity.mode == "create" and identity.session_id:
+                reconnect_user = f"{self.gateway.allowed_user}+{identity.session_id}"
+                banner = (
+                    f"\r\n[SSH Hub] Assigned Session ID: {identity.session_id}\r\n"
+                    f"[SSH Hub] Save this SSH username in this MobaXterm profile "
+                    f"to reconnect: {reconnect_user}\r\n"
+                )
+                self.channel.write_stderr(banner.encode("utf-8"))
 
         argv = [
             sys.executable,
