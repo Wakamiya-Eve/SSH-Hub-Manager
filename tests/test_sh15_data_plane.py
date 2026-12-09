@@ -144,7 +144,7 @@ def test_sftp_and_exec_child_channels_never_receive_shell_identity(
     server = channel_gateway.GatewaySSHServer(
         config, "test-default", "hubuser", tmp_path / "Xauthority"
     )
-    server.begin_auth("hubuser+ a83f29d17c4e6b908a2d51f3e7c60942".replace(" ", ""))
+    server.begin_auth("hubuser+a83f29d17c4e6b908a2d51f3e7c60942")
 
     class Channel:
         def get_environment(self):
