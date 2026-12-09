@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
+from enum import Enum
 import re
 from typing import Callable, Protocol, Sequence
 
@@ -23,6 +24,49 @@ def validate_session_name(name: str) -> str:
 class SessionState:
     name: str
     attached_clients: int
+
+
+class TerminalRestoreMode(str, Enum):
+    """How a backend restores the current terminal view for a new client."""
+
+    NATIVE = "native"
+    RAW_REPLAY = "raw_replay"
+    UNSUPPORTED = "unsupported"
+
+
+class TerminalAttachRestorer(Protocol):
+    """Per-client terminal restoration strategy around one live runtime attach.
+
+    The strategy restores only the incoming client's view. It must not inject
+    replay bytes into the shared PTY or otherwise alter other attached clients.
+    For a connection that proceeds to interactive mode, the live_attach
+    callback is invoked exactly once. Native and unsupported strategies attach
+    directly; RAW_REPLAY strategies may first replay bounded current-session
+    output.
+    """
+
+    mode: TerminalRestoreMode
+
+    def attach(self, name: str, live_attach: Callable[[], int]) -> int:
+        """Restore this client's view, then perform the normal runtime attach."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class DirectTerminalAttachRestorer:
+    """Direct attach for native-restoring or unsupported backends; never replays."""
+
+    mode: TerminalRestoreMode
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, TerminalRestoreMode):
+            raise TypeError("mode must be a TerminalRestoreMode")
+        if self.mode is TerminalRestoreMode.RAW_REPLAY:
+            raise ValueError("RAW_REPLAY requires a replay-capable adapter")
+
+    def attach(self, name: str, live_attach: Callable[[], int]) -> int:
+        """Delegate once; native restoration remains owned by the runtime."""
+        return live_attach()
 
 
 class SessionRuntime(Protocol):

@@ -4,11 +4,14 @@ from pathlib import Path
 
 from .base import (
     BackendError,
+    DirectTerminalAttachRestorer,
     PTYOutputTap,
     SessionBackend,
     SessionHistory,
     SessionRuntime,
     SessionState,
+    TerminalAttachRestorer,
+    TerminalRestoreMode,
 )
 from .tmux import TmuxBackend
 from .dtach import DtachBackend
@@ -31,11 +34,14 @@ def create_backend(
 
 __all__ = [
     "BackendError",
+    "DirectTerminalAttachRestorer",
     "PTYOutputTap",
     "SessionBackend",
     "SessionHistory",
     "SessionRuntime",
     "SessionState",
+    "TerminalAttachRestorer",
+    "TerminalRestoreMode",
     "TmuxBackend",
     "DtachBackend",
     "create_backend",

@@ -23,6 +23,43 @@ A runtime provides:
 
 The post-create hook is intentionally generic. SessionRuntime does not know why a caller needs it. SessionCoordinator uses it to attach the recorder while the launch gate is still waiting, then verifies readiness before the gate can exec outbound SSH. A failure in the hook causes the newly created runtime to be rolled back; the coordinator records the transcript startup failure where possible.
 
+## Terminal attach restoration (SH-14)
+
+Terminal restoration concerns the view presented to one newly attaching SSH
+client. It is not transcript playback and must not write historical bytes into
+the shared PTY or disturb already attached clients.
+
+The restoration source is the current live session view, not the collection of
+RAW/TXT transcript files, archived instances, or previous sessions. A
+RAW_REPLAY implementation uses a bounded per-session live-output window. A
+recognized clear-screen/reset operation invalidates pre-clear replay data, so
+reattachment shows the post-clear view rather than resurrecting cleared output.
+The buffer is not a second transcript archive.
+
+`TerminalAttachRestorer.attach(name, live_attach)` is the backend-neutral
+contract. For a connection that proceeds to interactive mode, the strategy
+invokes the supplied normal runtime attach exactly once:
+
+| Mode | Meaning | Attach behavior |
+|---|---|---|
+| `NATIVE` | The runtime already owns terminal restoration (for example, tmux). | Delegate directly to the native runtime attach. Do not perform RAW replay as well. |
+| `RAW_REPLAY` | The runtime has no native retained screen (for example, dtach). | Replay a bounded portion of the current session's output to this new client's terminal, then hand off to the normal live attach. Never replay into the shared PTY. |
+| `UNSUPPORTED` | The runtime cannot restore prior terminal content. | Open the normal live attach without replay; do not block the connection or claim that restoration occurred. |
+
+`DirectTerminalAttachRestorer` is the minimal pass-through implementation for
+`NATIVE` and `UNSUPPORTED`. It invokes the runtime callback once and performs
+no additional restoration. A RAW_REPLAY adapter will be added separately; it
+must not read transcript archives.
+
+The first RAW_REPLAY implementation targets ordinary interactive shells.
+Full-screen applications may require VT-aware state such as cursor position,
+alternate-screen state, terminal modes, and dimensions. This remains a future
+adapter behind the same `TerminalAttachRestorer` contract; SH-14-00 adds no VT
+parser, emulator, or snapshot format.
+
+SH-14-00 defines these types and semantics only. It does not yet wire a
+restorer into SessionCoordinator or change either backend's runtime behavior.
+
 ## PTY output tap
 
 `PTYOutputTap.attach(name, tap_id, command)` connects the runtime's PTY output to a command that reads bytes from stdin. `active_id(name)` returns the identity associated with the live tap, and `detach(name, tap_id)` closes the stream so the consumer receives EOF. The interface is transport-level: it does not know that the consumer writes active.raw or creates TXT exports.

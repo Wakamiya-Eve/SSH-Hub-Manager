@@ -185,3 +185,34 @@ This milestone separated SSH/session lifecycle from the selected persistent PTY 
 - Add tests for runtime lifecycle/rollback, multi-client tracking/detach, raw output bytes, observer protocol, recorder SIGTERM/EOF finalization, systemd service isolation, configuration and environment checks, plus a live dtach integration test when dtach is installed.
 
 **Acceptance:** N2830 focused and full pytest; then manually verify MobaXterm PTY display, Remote Monitoring, resize, disconnect/reattach, multiple clients, long output, transcript capture and explicit termination. Do not switch production config from tmux until this acceptance passes. Backend switching does not migrate sessions; rollback is a config change back to tmux after closing dtach sessions.
+
+
+### SH-14 — Current terminal restoration
+
+The goal is to restore the current live terminal view for a reconnecting client,
+not to replay the complete transcript archive. A recognized clear-screen/reset
+operation discards pre-clear RAW replay data; archived RAW/TXT files remain
+separate and are never the source of terminal restoration.
+
+- **SH14-00 — Terminal Restore Contract (complete):** add the backend-neutral
+  `TerminalRestoreMode` and `TerminalAttachRestorer` contract, with explicit
+  `NATIVE`, `RAW_REPLAY`, and `UNSUPPORTED` semantics. Add a direct
+  pass-through restorer that calls the native attach exactly once for NATIVE
+  backends, or attaches without a restoration guarantee for UNSUPPORTED
+  backends. Reserve the same strategy interface for a future VT-aware adapter;
+  do not implement a VT parser/emulator in this milestone.
+- **SH14-01 — RAW Replay POC:** prove ordinary-shell current-session output can
+  be restored to a new client without writing replay into the shared PTY.
+- **SH14-02 — Bounded current-view buffer:** keep replay memory bounded and
+  invalidate pre-clear data; do not scan or replay transcript archives.
+- **SH14-03 — Replay/live handoff:** guarantee one live attach and validate
+  output ordering, with no missing or duplicated bytes.
+- **SH14-04 — Coordinator integration:** select the backend's declared
+  restoration strategy. Native backends such as tmux use their existing attach
+  exactly once; dtach uses RAW_REPLAY; unsupported backends attach directly.
+- **SH14-05/06 — Regression and live acceptance:** verify both backends and
+  MobaXterm reconnect behavior, including that a new client's restoration does
+  not alter existing clients.
+
+SH14-00 is contract-only: it does not modify SessionCoordinator, Gateway,
+SessionRuntime implementations, SSH authentication, or session identity.

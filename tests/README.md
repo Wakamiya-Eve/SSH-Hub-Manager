@@ -23,3 +23,10 @@ pytest -q
 ```
 
 Future integration tests must cover tmux persistence and binary-clean SFTP subsystem relay. MobaXterm acceptance must include target-side directory listing, upload, download, rename, delete, and reconnect.
+
+
+SH14-00 adds the terminal-restore contract tests. They verify that NATIVE and
+UNSUPPORTED direct-attach modes invoke the normal runtime attach exactly once,
+and that RAW_REPLAY cannot accidentally use the direct adapter. They do not
+claim that replay or live terminal restoration is implemented; those tests
+belong to SH14-01 onward.
