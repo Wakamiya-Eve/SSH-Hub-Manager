@@ -45,8 +45,7 @@ The result uses a 40-bit configured-session namespace prefix plus the full
 session-name contract, and at most 45 characters. The Hub rejects a configured
 namespace collision at Gateway startup. This length also keeps the default
 `~/.local/state/ssh-hub-manager/dtach` Unix socket path within the existing
-100-byte dtach path limit.
-The legacy shared runtime retains the configured Session name and is not migrated.
+100-byte dtach path limit. The legacy shared runtime retains the configured Session name and is not migrated.
 
 No database, background registry, or additional resident service is introduced.
 The configured Session remains the source of target, profile, credential and

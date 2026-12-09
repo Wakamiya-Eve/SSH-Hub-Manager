@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,7 @@ def test_runtime_names_are_scoped_by_configured_session():
         runtime_name_for_session_id("beta", session_id)
     )
     runtime_name = runtime_name_for_session_id("x" * 64, session_id)
-    assert len(runtime_name) <= 64
+    assert len(runtime_name) == 45
     expected_prefix = hashlib.sha256(b"x" * 64).hexdigest()[:10]
     assert runtime_name.startswith(f"g-{expected_prefix}-")
     default_socket = (
@@ -101,13 +102,11 @@ def test_runtime_namespace_collision_is_rejected(configured, monkeypatch):
     _, config, _, _ = configured
     from ssh_hub_manager.gateway import session_identity
 
-    config = __import__("dataclasses").replace(
+    config = replace(
         config,
         sessions={
             "test-default": config.sessions["test-default"],
-            "other": __import__("dataclasses").replace(
-                config.sessions["test-default"], name="other"
-            ),
+            "other": replace(config.sessions["test-default"], name="other"),
         },
     )
     monkeypatch.setattr(session_identity, "_runtime_prefix", lambda _name: "g-collision-")

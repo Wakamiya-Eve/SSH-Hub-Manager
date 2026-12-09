@@ -82,6 +82,8 @@ def test_asyncssh_public_key_auth_accepts_session_selectors(configured, tmp_path
                 f"hubuser+{first_identity.session_id}"
             )
             resume_server = servers[-1]
+            assert resume_server is not first_server
+            assert len(servers) == 2
             assert resume_server.session_identity.mode == "resume"
             assert resume_server.session_identity.session_id == first_identity.session_id
             assert resume_server.session_identity.runtime_name == first_identity.runtime_name
@@ -89,12 +91,14 @@ def test_asyncssh_public_key_auth_accepts_session_selectors(configured, tmp_path
             await resume_connection.wait_closed()
 
             shared_connection = await connect("hubuser+shared")
+            assert len(servers) == 3
             assert servers[-1].session_identity.mode == "shared"
             shared_connection.close()
             await shared_connection.wait_closed()
 
             with pytest.raises(asyncssh.PermissionDenied):
                 await connect("hubuser+invalid")
+            assert len(servers) == 4
             assert servers[-1].session_identity is None
         finally:
             listener.close()
