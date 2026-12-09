@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from ssh_hub_manager import credentials
-from ssh_hub_manager.config import load_config
 from ssh_hub_manager.gateway import channel_gateway
 from ssh_hub_manager.gateway import exec as exec_gateway
 from ssh_hub_manager.gateway import sftp as sftp_gateway
 from ssh_hub_manager.gateway.exec import relay_exec
 from ssh_hub_manager.gateway.sftp import relay_sftp
+from ssh_hub_manager.models import CredentialProviderConfig
+
 
 class ProcessReplaced(Exception):
     pass
@@ -90,25 +92,30 @@ def test_sftp_and_exec_ignore_persistent_shell_runtime_identity(configured, monk
 def test_dynamic_shell_identity_does_not_change_forwarding_target_or_agent_scope(
     configured, monkeypatch, tmp_path
 ):
-    path, _, key, _ = configured
-    public_key = path.parent / "id_ed25519.pub"
-    public_key.write_text("ssh-ed25519 AAAATEST hub-agent\\n")
+    _, config, _, _ = configured
+    public_key = tmp_path / "id_ed25519.pub"
+    public_key.write_text("ssh-ed25519 AAAATEST hub-agent\n", encoding="utf-8")
     public_key.chmod(0o644)
-    raw = path.read_text(encoding="utf-8")
-    raw = raw.replace(
-        '[credentials.providers.hub_local]\\ntype = "hub_local"',
-        '[credentials.providers.forwarded]\\ntype = "forwarded_agent"',
+    forwarded_provider = CredentialProviderConfig(
+        name="forwarded",
+        kind="forwarded_agent",
     )
-    raw = raw.replace(
-        'credential_provider = "hub_local"',
-        'credential_provider = "forwarded"',
+    forwarded_target = replace(
+        config.targets["test"],
+        credential_provider="forwarded",
+        identity_file=public_key,
     )
-    raw = raw.replace(
-        f'identity_file = "{key}"',
-        f'identity_file = "{public_key}"',
+    config = replace(
+        config,
+        credential_providers={
+            **config.credential_providers,
+            "forwarded": forwarded_provider,
+        },
+        targets={
+            **config.targets,
+            "test": forwarded_target,
+        },
     )
-    path.write_text(raw, encoding="utf-8")
-    config = load_config(path)
 
     session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
     server = channel_gateway.GatewaySSHServer(

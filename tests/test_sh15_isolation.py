@@ -62,7 +62,7 @@ class FakeOutputTap:
         self.calls.append((name, tap_id, list(command)))
         self.active[name] = tap_id
         directory = Path(command[4])
-        for filename, value in (("status", "recording\\n"), ("ready", "ok\\n")):
+        for filename, value in (("status", "recording\n"), ("ready", "ok\n")):
             path = directory / filename
             path.write_text(value)
             path.chmod(0o600)
@@ -134,8 +134,8 @@ def test_dynamic_runtime_transcripts_raw_text_and_archive_are_isolated(tmp_path)
     instance_b = spec.root / name_b / tap.active[name_b]
     assert instance_a != instance_b
 
-    payload_a = b"runtime A only\\r\\n"
-    payload_b = b"runtime B only\\r\\n"
+    payload_a = b"runtime A only\r\n"
+    payload_b = b"runtime B only\r\n"
     write_chunk(instance_a, payload_a, spec.settings)
     write_chunk(instance_b, payload_b, spec.settings)
 
@@ -143,7 +143,7 @@ def test_dynamic_runtime_transcripts_raw_text_and_archive_are_isolated(tmp_path)
     assert len(archived_a) == 1
     assert archived_a[0].parent == instance_a
     assert archived_a[0].read_bytes() == payload_a
-    assert archived_a[0].with_suffix(".txt").read_text() == "runtime A only\\n"
+    assert archived_a[0].with_suffix(".txt").read_text() == "runtime A only\n"
     assert not (instance_a / "active.raw").exists()
 
     # Archiving A must not rotate, rename, export, or otherwise touch B.
@@ -154,7 +154,7 @@ def test_dynamic_runtime_transcripts_raw_text_and_archive_are_isolated(tmp_path)
     assert len(archived_b) == 1
     assert archived_b[0].parent == instance_b
     assert archived_b[0].read_bytes() == payload_b
-    assert archived_b[0].with_suffix(".txt").read_text() == "runtime B only\\n"
+    assert archived_b[0].with_suffix(".txt").read_text() == "runtime B only\n"
 
 
 def test_concurrent_channels_create_once_per_identity_and_keep_peers_separate(tmp_path):
