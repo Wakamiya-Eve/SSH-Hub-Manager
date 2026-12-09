@@ -864,7 +864,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
             self.channel.exit(1)
             return
 
-remove pre-create banner        argv = [
+        argv = [
             sys.executable,
             "-m",
             "ssh_hub_manager",
