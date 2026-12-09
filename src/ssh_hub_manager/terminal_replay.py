@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 from typing import Callable, Sequence
 
 from .backends.base import BackendError, TerminalRestoreMode, validate_session_name

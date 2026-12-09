@@ -443,6 +443,28 @@ def test_replay_control_drops_slow_client_instead_of_growing_unbounded_queue(tmp
 
 
 
+
+def test_terminal_replay_gate_cli_help_runs_without_starting_gate():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ssh_hub_manager.terminal_replay",
+            "gate",
+            "--help",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "--socket" in result.stdout
+    assert "--max-bytes" in result.stdout
+    assert "--timeout" in result.stdout
+
+
 def test_dtach_raw_replay_gate_wraps_initial_launch_without_shell_interpolation(tmp_path):
     runtime = DtachSessionRuntime(
         tmp_path,
