@@ -83,7 +83,12 @@ def test_socket_isolation_and_argv_quoting(backend, monkeypatch):
     assert "unbind-key -a -T root" in b.config_file.read_text()
     assert argv[-1] == "exec ssh user@host 'echo a; echo b'"
     assert "TMUX" not in kwargs["env"]
-    assert not any(key.startswith("SSH_HUB_") for key in kwargs["env"])
+    assert {
+        "SSH_HUB_ALLOWED_USER",
+        "SSH_HUB_SESSION_MODE",
+        "SSH_HUB_RUNTIME_SESSION",
+        "SSH_HUB_SESSION_ID",
+    }.isdisjoint(kwargs["env"])
 
 
 @pytest.mark.parametrize("name", ["-bad", "a:b", "a.b", "a b", "a;exit", ""])

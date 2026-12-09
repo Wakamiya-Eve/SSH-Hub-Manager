@@ -119,7 +119,12 @@ def test_dtach_runtime_environment_drops_gateway_session_identity(tmp_path, monk
         monkeypatch.setenv(key, value)
 
     env = runtime._env()
-    assert not any(key.startswith("SSH_HUB_") for key in env)
+    assert {
+        "SSH_HUB_ALLOWED_USER",
+        "SSH_HUB_SESSION_MODE",
+        "SSH_HUB_RUNTIME_SESSION",
+        "SSH_HUB_SESSION_ID",
+    }.isdisjoint(env)
 
 
 def test_managed_dtach_runtime_create_once_list_and_terminate(tmp_path):

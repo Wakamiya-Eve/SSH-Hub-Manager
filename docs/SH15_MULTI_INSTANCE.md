@@ -110,5 +110,7 @@ currently share one Hub account, this release provides identity separation, not
 multi-user authorization or private ownership. A future owner-ACL feature would
 need a separately authenticated principal and an explicit authorization policy.
 
-The gateway strips client-supplied `SSH_HUB_SESSION_*` variables before adding
-its own internal routing values. Only shell channels receive those values.
+The gateway strips client-supplied identity variables before adding its own
+transport-bound values. The trusted username and Session routing metadata are
+passed only to the shell dispatcher; both Tmux and Dtach runtime environments
+remove them before starting the persistent runtime or recorder.
