@@ -117,10 +117,12 @@ def test_existing_shell_reattaches_after_agent_expires(agent_config, sockets):
         def __init__(self, backend):
             self.backend = backend
 
-        def open_session(self, name, launch, *, log_spec=None):
-            # Mirror the SH-11 gateway contract while keeping this test focused
-            # on agent refresh/expiry rather than runtime implementation.
+        def open_session(self, name, launch, *, log_spec=None, on_ready=None):
+            # Mirror SessionCoordinator.open_session while keeping this test
+            # focused on agent refresh/expiry rather than runtime implementation.
             self.backend.ensure_session(name, launch, log=log_spec)
+            if on_ready is not None:
+                on_ready()
             return self.backend.attach(name)
 
     class Backend:
