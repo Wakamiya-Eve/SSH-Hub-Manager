@@ -87,8 +87,10 @@ The CLI accepts either a configured name (legacy shared runtime) or
 - **SH15-02 — Gateway identity:** parse username during authentication, bind
   identity once to the frontend SSH transport (repeated callbacks cannot mint a
   new ID or switch usernames), display the assigned ID on CREATE. The automated
-  test suite also performs a real local AsyncSSH public-key handshake with
-  usernames containing `+`.
+  test suite performs bounded local AsyncSSH public-key handshakes with
+  usernames containing `+`. It tests authentication only; same-transport
+  multi-channel behavior is covered by deterministic Gateway callback tests,
+  avoiding shell-process and PTY teardown in the authentication test.
 - **SH15-03 — Runtime mapping:** route Shell through the configured Session
   policy while selecting the mapped dynamic runtime. Multiple Shell channels
   on one frontend transport reuse its one runtime identity; new transports
