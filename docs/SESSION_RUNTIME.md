@@ -95,11 +95,38 @@ Dtach does not retain scrollback or reconstruct prior screen contents. MobaXterm
 
 ## Dtach output observation
 
-Upstream dtach 0.9 sends plain PTY output to attached clients and accepts fixed-size control packets on the client socket. DtachPTYOutputTap opens a dedicated observer connection, sends MSG_ATTACH and MSG_REDRAW/REDRAW_NONE, then passes that socket directly as stdin to the existing Recorder. REDRAW_NONE prevents the observer from changing the interactive clients' window size. It allocates no second PTY, starts no second dtach attach process, and adds no output-pump thread.
+Upstream dtach 0.9 sends plain PTY output to attached clients and accepts fixed-size control packets on the client socket. DtachPTYOutputTap opens one dedicated observer connection and sends MSG_ATTACH plus MSG_REDRAW/REDRAW_NONE. REDRAW_NONE prevents the observer from changing the interactive clients' window size. It allocates no second PTY, starts no second dtach attach process, and adds no separate output-pump service.
 
-The control packet layout is an internal dtach 0.9 protocol, not a documented stable API. The implementation explicitly pins the supported version to 0.9 and rejects other versions until the observer protocol is revalidated. The observer and recorder reuse TranscriptService and the existing SH-06 storage/rotation/finalization implementation.
+With transcript logging enabled, the launcher execs the existing Recorder in place. The Recorder inherits the observer socket as stdin and maintains the replay buffer in the same process while writing the normal RAW/TXT transcript. There is no extra recorder child process. With logging disabled, the launcher itself runs in buffer-only mode and creates no transcript files. Both modes use one observer connection per session.
 
-Because dtach has no retained scrollback, archive is storage-only by default. The CLI rejects `--clear-screen` for dtach. Tmux archive and history-clearing behavior remains unchanged.
+The control packet layout is an internal dtach 0.9 protocol, not a documented stable API. The implementation explicitly pins the supported version to 0.9 and rejects other versions until the observer protocol is revalidated. The recorder still uses TranscriptService and the existing SH-06 storage/rotation/finalization implementation.
+
+## Dtach RAW replay buffer (SH14-01/02)
+
+The dtach replay buffer is a separate, per-session, process-resident byte window.
+Its default capacity is 256 KiB per session, with a hard implementation limit
+of 4 MiB. The active observer process exposes a private Unix-domain control
+socket for PING and snapshot requests. Snapshot data is copied to the attaching
+client's terminal; it is never written back into the shared PTY.
+
+The buffer is independent of SH-06 logging. In buffer-only mode it writes no
+transcript files and does not inspect the log directory. If the transcript tap
+is already active, its Recorder process maintains the same buffer and also
+writes the transcript, avoiding a second observer connection or recorder child.
+
+The buffer recognizes ordinary-shell clear/reset sequences (including
+ESC[H + ESC[2J, ESC[2J, and RIS ESC-c). On a recognized sequence, bytes before
+the latest clear/reset are discarded. The clear sequence itself is retained
+when it fits, so a new client receives the clear operation before subsequent
+output. The buffer then retains only the newest bytes up to its configured cap.
+
+This is RAW replay, not a VT screen snapshot. It does not reconstruct cursor
+position, alternate-screen state, terminal modes, or exact visible rows.
+Full-screen applications remain outside this first implementation. The
+restorer is exposed by DtachBackend but is not yet wired into SessionCoordinator;
+SH14-04 will add backend-selected attach integration. Until then,
+DtachReplayBuffer.start(name) explicitly starts buffer-only observation when
+logging is disabled.
 
 ## Managed lifetime
 

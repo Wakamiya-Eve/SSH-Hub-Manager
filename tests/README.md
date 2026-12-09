@@ -30,3 +30,10 @@ UNSUPPORTED direct-attach modes invoke the normal runtime attach exactly once,
 and that RAW_REPLAY cannot accidentally use the direct adapter. They do not
 claim that replay or live terminal restoration is implemented; those tests
 belong to SH14-01 onward.
+
+
+SH14-01/02 add a dtach observer-backed RAW replay POC and bounded buffer tests:
+byte-for-byte capture, buffer cap, clear/reset invalidation, client-only replay
+ordering, buffer-only operation without transcript logging, and reuse of the
+single observer when transcript recording is enabled. These tests do not claim
+gap-free replay/live handoff; that is SH14-03.

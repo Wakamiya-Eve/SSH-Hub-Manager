@@ -33,15 +33,17 @@ Multiple clients share input/output. The most recent attach/resize controls the 
 
 Dtach does not retain tmux-style scrollback or reconstruct previous screen contents. MobaXterm owns its local scrollback. On reattach, the remote application may redraw its current view after receiving SIGWINCH; this is not equivalent to restoring a tmux history buffer.
 
-## Output observation and SH-06
+## Output observation, SH-06 and SH-14
 
-Upstream dtach 0.9 broadcasts PTY output to all attached clients. DtachPTYOutputTap creates a dedicated observer connection to the session's Unix socket and passes that socket directly as stdin to the existing Recorder.
+Upstream dtach 0.9 broadcasts PTY output to all attached clients. DtachPTYOutputTap creates one dedicated observer connection to the session's Unix socket. The observer sends the dtach 0.9 `MSG_ATTACH` and `MSG_REDRAW/REDRAW_NONE` control packets; `REDRAW_NONE` prevents it from overwriting the window size selected by real interactive clients.
 
-The observer sends the dtach 0.9 \`MSG_ATTACH\` and \`MSG_REDRAW/REDRAW_NONE\` control packets. \`REDRAW_NONE\` is important: the observer must not overwrite the window size selected by real interactive clients. The observer allocates no second PTY, starts no second dtach attach process, and runs no output-pump thread. The worker execs the existing \`session_log record\` command, so the Recorder itself owns the socket and finalizes on EOF. SIGTERM is handled as a graceful recorder stop.
+With logging enabled, the launcher execs the existing `session_log record` process in place. The Recorder inherits the observer socket as stdin and maintains the bounded replay buffer while writing the normal transcript. This adds no recorder child process. With logging disabled, the launcher itself runs in buffer-only mode. Both paths use one observer connection, one worker process and one PTY.
+
+The replay buffer defaults to 256 KiB per session and is hard-capped at 4 MiB. It is not the transcript archive and does not scan RAW/TXT files. Recognized ordinary-shell clear/reset sequences discard pre-clear bytes. The buffer is process-resident and disappears when the observer stops or the session terminates. In managed mode it survives listener restarts with the observer service.
+
+`DtachRawReplayRestorer` can write a snapshot to the new client's terminal before invoking the normal dtach attach exactly once. SH14-01/02 expose and test this path, but SessionCoordinator integration is deliberately deferred to SH14-04. Full-screen VT state is not reconstructed.
 
 The observer packet layout is an internal dtach 0.9 client protocol, not a documented stable public API. The implementation pins the accepted version to dtach 0.9 and fails environment/configuration checks for other versions until the protocol is revalidated. Do not silently remove this version check or assume future dtach versions are wire-compatible.
-
-Dtach has no scrollback/history capability. Archive is therefore storage-only for this backend. The CLI automatically skips history clearing for dtach; \`--clear-screen\` is rejected because it would inject input into the remote session. Tmux archive behavior remains unchanged.
 
 ## Managed systemd mode
 

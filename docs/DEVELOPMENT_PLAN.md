@@ -201,10 +201,17 @@ separate and are never the source of terminal restoration.
   backends, or attaches without a restoration guarantee for UNSUPPORTED
   backends. Reserve the same strategy interface for a future VT-aware adapter;
   do not implement a VT parser/emulator in this milestone.
-- **SH14-01 — RAW Replay POC:** prove ordinary-shell current-session output can
-  be restored to a new client without writing replay into the shared PTY.
-- **SH14-02 — Bounded current-view buffer:** keep replay memory bounded and
-  invalidate pre-clear data; do not scan or replay transcript archives.
+- **SH14-01 — RAW Replay POC (complete):** use the existing dtach 0.9
+  observer connection to capture raw ordinary-shell output. Expose a
+  `DtachRawReplayRestorer` which writes the snapshot only to the attaching
+  client's terminal, then invokes the normal dtach attach once. Replay never
+  enters the shared PTY.
+- **SH14-02 — Bounded current-view buffer (complete):** add one process-resident
+  buffer per dtach session, default 256 KiB and hard-capped at 4 MiB. Recognized
+  clear/reset sequences invalidate earlier bytes. Buffer-only mode operates
+  without SH-06 logging or transcript files. When logging is enabled, the
+  existing Recorder maintains the buffer in-process; it does not open a second
+  dtach observer connection or spawn a recorder child.
 - **SH14-03 — Replay/live handoff:** guarantee one live attach and validate
   output ordering, with no missing or duplicated bytes.
 - **SH14-04 — Coordinator integration:** select the backend's declared
@@ -214,5 +221,4 @@ separate and are never the source of terminal restoration.
   MobaXterm reconnect behavior, including that a new client's restoration does
   not alter existing clients.
 
-SH14-00 is contract-only: it does not modify SessionCoordinator, Gateway,
-SessionRuntime implementations, SSH authentication, or session identity.
+SH14-00 through SH14-02 define and test the contract, RAW replay adapter and bounded dtach buffer. They do not yet wire restoration into SessionCoordinator or Gateway. SSH authentication, Session Identity and SessionRuntime lifecycle remain unchanged.

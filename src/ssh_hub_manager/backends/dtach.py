@@ -1,4 +1,4 @@
-"""Compatibility facade composing the dtach runtime and transcript tap."""
+"""Compatibility facade composing the dtach runtime, output observer and replay restorer."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from ..session_log import LogError, LogSpec
 from ..transcript_service import TranscriptService
 from .base import BackendError, SessionState
 from ..dtach_output import DtachPTYOutputTap
+from ..terminal_replay import DtachRawReplayRestorer, DtachReplayBuffer
 from .dtach_runtime import DtachSessionRuntime
 
 
@@ -36,6 +37,8 @@ class DtachBackend:
             runtime_kwargs["popen"] = popen
         self.runtime = DtachSessionRuntime(state_dir, command, **runtime_kwargs)
         self.output_tap = DtachPTYOutputTap(self.runtime)
+        self.replay_buffer = DtachReplayBuffer(self.runtime, self.output_tap)
+        self.terminal_restorer = DtachRawReplayRestorer(self.replay_buffer)
         self.transcripts = TranscriptService(ready_timeout=logger_ready_timeout)
         # dtach has no retained scrollback, so it intentionally omits SessionHistory.
         self.coordinator = SessionCoordinator(

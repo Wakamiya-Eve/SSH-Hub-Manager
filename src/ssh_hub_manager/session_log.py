@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .models import LogSettings
+from .replay_buffer import BoundedReplayBuffer
+from .replay_control import prepare_replay_control_socket, serve_replay_control
 
 
 class LogError(RuntimeError):
@@ -279,11 +281,14 @@ def log_status(spec: LogSpec, name: str) -> tuple[tuple[str, str], ...]:
 
 
 def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
-    """Consume a PTY byte stream; EOF or SIGTERM archives remaining bytes."""
+    """Consume PTY bytes, maintain optional replay state, and finalize on EOF/SIGTERM."""
     name = directory.parent.name
     stop_requested = False
     can_handle_sigterm = threading.current_thread() is threading.main_thread()
     previous_sigterm = signal.getsignal(signal.SIGTERM) if can_handle_sigterm else None
+    replay_server = None
+    replay_socket = None
+    replay_buffer = None
 
     def request_stop(_signum, _frame):
         nonlocal stop_requested
@@ -292,6 +297,20 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
     if can_handle_sigterm:
         signal.signal(signal.SIGTERM, request_stop)
     try:
+        replay_socket_value = os.environ.get("SSH_HUB_REPLAY_SOCKET")
+        replay_capacity_value = os.environ.get("SSH_HUB_REPLAY_MAX_BYTES")
+        if (replay_socket_value is None) != (replay_capacity_value is None):
+            raise LogError("incomplete replay-buffer worker configuration")
+        if replay_socket_value is not None:
+            try:
+                capacity = int(replay_capacity_value)
+            except (TypeError, ValueError) as exc:
+                raise LogError("invalid replay-buffer capacity") from exc
+            replay_buffer = BoundedReplayBuffer(capacity)
+            replay_socket = Path(replay_socket_value)
+            _private_dir(replay_socket.parent, create=False)
+            replay_server = prepare_replay_control_socket(replay_socket)
+
         _private_dir(directory, create=False)
         with _lock(directory):
             _write(directory / "active.raw", b"", append=True)
@@ -299,14 +318,27 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
             _write(directory / "ready", b"ok\n")
         last_maintenance = time.monotonic() - 60
         while not stop_requested:
+            readers = [fd]
+            if replay_server is not None:
+                readers.append(replay_server)
             try:
-                ready, _, _ = select.select([fd], [], [], 1)
+                ready, _, _ = select.select(readers, [], [], 1)
             except InterruptedError:
                 ready = []
-            if ready:
+
+            if replay_server is not None and replay_server in ready:
+                try:
+                    serve_replay_control(replay_server, replay_buffer)
+                except OSError:
+                    # A failed local snapshot request must not stop transcript capture.
+                    pass
+
+            if fd in ready:
                 data = os.read(fd, 65536)
                 if not data:
                     break
+                if replay_buffer is not None:
+                    replay_buffer.append(data)
                 write_chunk(directory, data, spec.settings)
             rotate_if_due(directory, spec.settings)
             if time.monotonic() - last_maintenance >= 60:
@@ -324,6 +356,13 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
             pass
         raise
     finally:
+        if replay_server is not None:
+            replay_server.close()
+        if replay_server is not None and replay_socket is not None:
+            try:
+                replay_socket.unlink(missing_ok=True)
+            except OSError:
+                pass
         if can_handle_sigterm:
             signal.signal(signal.SIGTERM, previous_sigterm)
 

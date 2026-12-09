@@ -1,7 +1,7 @@
-"""dtach 0.9 output observer implementing the generic PTYOutputTap contract.
+"""dtach 0.9 output observer shared by RAW replay and optional transcript recording.
 
-The observer is a normal dtach client connection, but its stream is attached
-directly to the Recorder's stdin. It allocates no second PTY and sends
+One observer connection feeds a bounded in-memory replay buffer and, when
+configured, the existing Recorder's stdin. It allocates no second PTY and sends
 REDRAW_NONE so it cannot overwrite the real clients' window size.
 """
 
@@ -24,6 +24,7 @@ from typing import Sequence
 
 from .backends.base import BackendError, validate_session_name
 from .backends.dtach_runtime import DtachSessionRuntime, _process_matches, _read_json
+from .replay_buffer import DEFAULT_REPLAY_BUFFER_BYTES, BoundedReplayBuffer
 
 # Values and native struct layout from upstream dtach 0.9 dtach.h.
 _MSG_ATTACH = 1
@@ -83,19 +84,54 @@ def _tap_paths(runtime: DtachSessionRuntime, name: str) -> tuple[Path, Path]:
     return runtime.taps_dir / f"{name}.lock", runtime.taps_dir / f"{name}.json"
 
 
-class DtachPTYOutputTap:
-    """Observe dtach's raw output stream without another terminal emulator."""
+def replay_socket_path(runtime: DtachSessionRuntime, name: str) -> Path:
+    validate_session_name(name)
+    path = runtime.directory / f"r-{name}.sock"
+    if len(os.fsencode(path)) > 100:
+        raise BackendError("dtach replay socket path too long; configure a shorter state_dir")
+    return path
 
-    def __init__(self, runtime: DtachSessionRuntime):
+
+class DtachPTYOutputTap:
+    """Observe one raw dtach stream for replay and optional transcript recording."""
+
+    def __init__(
+        self,
+        runtime: DtachSessionRuntime,
+        *,
+        replay_buffer_bytes: int = DEFAULT_REPLAY_BUFFER_BYTES,
+    ):
         self.runtime = runtime
+        BoundedReplayBuffer(replay_buffer_bytes)
+        self.replay_buffer_bytes = replay_buffer_bytes
 
     def attach(self, name: str, tap_id: str, command: Sequence[str]) -> None:
-        validate_session_name(name)
-        if not isinstance(tap_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tap_id):
-            raise BackendError("invalid PTY output tap identifier")
         argv = list(command)
         if not argv or any(not isinstance(arg, str) or "\x00" in arg for arg in argv):
             raise BackendError("invalid PTY output tap command")
+        self._start_worker(name, tap_id, argv, self.replay_buffer_bytes)
+
+    def attach_replay(
+        self,
+        name: str,
+        tap_id: str,
+        *,
+        max_bytes: int = DEFAULT_REPLAY_BUFFER_BYTES,
+    ) -> None:
+        """Start the same observer in buffer-only mode, without transcript files."""
+        BoundedReplayBuffer(max_bytes)
+        self._start_worker(name, tap_id, None, max_bytes)
+
+    def _start_worker(
+        self,
+        name: str,
+        tap_id: str,
+        command: Sequence[str] | None,
+        max_bytes: int,
+    ) -> None:
+        validate_session_name(name)
+        if not isinstance(tap_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", tap_id):
+            raise BackendError("invalid PTY output tap identifier")
         if self.runtime.health(name) is None:
             raise BackendError(f"dtach session is not running: {name}")
         if self.active_id(name) is not None:
@@ -114,9 +150,14 @@ class DtachPTYOutputTap:
             str(lock_path),
             "--state-file",
             str(state_path),
-            "--",
-            *argv,
+            "--replay-socket",
+            str(replay_socket_path(self.runtime, name)),
+            "--max-replay-bytes",
+            str(max_bytes),
         ]
+        if command is not None:
+            worker.extend(["--", *command])
+
         if self.runtime.require_running:
             unit = self.runtime.tap_unit_name(name)
             try:
@@ -140,10 +181,10 @@ class DtachPTYOutputTap:
                     check=False,
                 )
             except (OSError, subprocess.SubprocessError) as exc:
-                raise BackendError(f"cannot start dtach recorder service: {exc}") from exc
+                raise BackendError(f"cannot start dtach output observer service: {exc}") from exc
             if result.returncode:
                 detail = (result.stderr or result.stdout or "systemd-run failed").strip()
-                raise BackendError(f"cannot start dtach recorder service: {detail[:300]}")
+                raise BackendError(f"cannot start dtach output observer service: {detail[:300]}")
         else:
             try:
                 self.runtime._popen(
@@ -211,7 +252,12 @@ class DtachPTYOutputTap:
 
         if _process_matches(pid, start_time):
             try:
-                os.kill(pid, signal.SIGKILL)
+                if self.runtime.require_running:
+                    os.kill(pid, signal.SIGKILL)
+                else:
+                    # The unmanaged worker starts a new session; the execed recorder
+                    # retains the worker PID and shares this process group.
+                    os.killpg(pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
@@ -242,4 +288,4 @@ class DtachPTYOutputTap:
         raise BackendError(f"dtach output tap did not stop for session {name}")
 
 
-__all__ = ["DtachPTYOutputTap", "connect_observer", "write_tap_state"]
+__all__ = ["DtachPTYOutputTap", "connect_observer", "replay_socket_path", "write_tap_state"]
