@@ -8,7 +8,7 @@ import pytest
 from ssh_hub_manager.gateway.channel_gateway import GatewaySSHServer, GatewaySSHSession
 
 
-def test_asyncssh_public_key_auth_accepts_session_selectors(configured, tmp_path):
+def test_asyncssh_public_key_auth_accepts_session_selectors(configured, tmp_path, monkeypatch):
     _, config, _, _ = configured
     host_key = asyncssh.generate_private_key("ssh-ed25519")
     client_key = asyncssh.generate_private_key("ssh-ed25519")
@@ -58,14 +58,22 @@ def test_asyncssh_public_key_auth_accepts_session_selectors(configured, tmp_path
             assert first_identity.mode == "create"
             assert len(first_identity.session_id) == 32
 
-            # A single SSH transport may open multiple independent SSH
-            # session channels; both are bound to its one Session identity.
-            first_channel = first_server.session_requested()
-            second_channel = first_server.session_requested()
-            assert isinstance(first_channel, GatewaySSHSession)
-            assert isinstance(second_channel, GatewaySSHSession)
-            assert first_channel.gateway.session_identity is first_identity
-            assert second_channel.gateway.session_identity is first_identity
+            # Open two actual SSH shell channels on the same transport.
+            # The test replaces only the channel worker, not SSH framing,
+            # authentication, PTY requests, or server_factory behavior.
+            channel_identities = []
+
+            async def fake_run(session):
+                channel_identities.append(session.gateway.session_identity)
+                session.channel.exit(0)
+
+            monkeypatch.setattr(GatewaySSHSession, "_run", fake_run)
+            first_channel = await first_connection.create_process(term_type="xterm")
+            second_channel = await first_connection.create_process(term_type="xterm")
+            await first_channel.wait()
+            await second_channel.wait()
+            assert channel_identities == [first_identity, first_identity]
+            assert len(servers) == 1
 
             first_connection.close()
             await first_connection.wait_closed()
