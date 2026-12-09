@@ -85,43 +85,58 @@ def test_dtach_raw_replay_restorer_writes_to_client_before_live_attach():
     events = []
 
     class FakeReplayBuffer:
-        def snapshot(self, name):
-            events.append(("snapshot", name))
-            return payload
+        def open_live_stream(self, name):
+            events.append(("open_live_stream", name))
+            client, server = socket.socketpair()
+            server.sendall(b"live-after-snapshot")
+            server.close()
+            return client, payload
+
+    def live_attach(stdout):
+        events.append(("live_attach", stdout))
+        return 23
 
     restorer = DtachRawReplayRestorer(
         FakeReplayBuffer(),
         write=lambda data: events.append(("write", data)),
     )
 
-    result = restorer.attach(
-        "lab",
-        lambda: events.append(("live_attach", None)) or 23,
-    )
+    result = restorer.attach("lab", live_attach)
 
     assert restorer.mode is TerminalRestoreMode.RAW_REPLAY
     assert result == 23
-    assert events == [
-        ("snapshot", "lab"),
-        ("write", payload),
-        ("live_attach", None),
-    ]
+    assert events[0] == ("open_live_stream", "lab")
+    assert events[1] == ("write", b"\x1b[H\x1b[J")
+    assert events[2] == ("write", payload)
+    assert events[3] == ("live_attach", subprocess.DEVNULL)
+    assert events[4] == ("write", b"live-after-snapshot")
+    assert events[5] == ("write", b"\x1b[?25h")
 
 
 def test_dtach_raw_replay_restorer_skips_empty_snapshot():
     events = []
 
     class EmptyReplayBuffer:
-        def snapshot(self, name):
-            return b""
+        def open_live_stream(self, name):
+            client, server = socket.socketpair()
+            server.close()
+            return client, b""
+
+    def live_attach(stdout):
+        events.append(("attach", stdout))
+        return 0
 
     restorer = DtachRawReplayRestorer(
         EmptyReplayBuffer(),
         write=lambda data: events.append(("write", data)),
     )
 
-    assert restorer.attach("lab", lambda: events.append(("attach", None)) or 0) == 0
-    assert events == [("attach", None)]
+    assert restorer.attach("lab", live_attach) == 0
+    assert events == [
+        ("write", b"\x1b[H\x1b[J"),
+        ("attach", subprocess.DEVNULL),
+        ("write", b"\x1b[?25h"),
+    ]
 
 
 def test_dtach_replay_buffer_runs_without_transcript_logging(tmp_path, monkeypatch):
@@ -137,6 +152,9 @@ def test_dtach_replay_buffer_runs_without_transcript_logging(tmp_path, monkeypat
     payload = b"ordinary shell output\r\n"
     observer_connected = threading.Event()
     sent = threading.Event()
+    send_live = threading.Event()
+    live_sent = threading.Event()
+    live_payload = b"output-after-snapshot|"
     server_errors = []
 
     def serve_observer():
@@ -149,6 +167,9 @@ def test_dtach_replay_buffer_runs_without_transcript_logging(tmp_path, monkeypat
                 observer_connected.set()
                 connection.sendall(payload)
                 sent.set()
+                if send_live.wait(5):
+                    connection.sendall(live_payload)
+                    live_sent.set()
                 while connection.recv(1):
                     pass
         except Exception as exc:
@@ -179,6 +200,15 @@ def test_dtach_replay_buffer_runs_without_transcript_logging(tmp_path, monkeypat
             time.sleep(0.02)
 
         assert snapshot == payload
+        live_stream, initial_snapshot = replay.open_live_stream("lab")
+        try:
+            live_stream.settimeout(3)
+            assert initial_snapshot == payload
+            send_live.set()
+            assert read_exact(live_stream, len(live_payload)) == live_payload
+            assert live_sent.wait(2)
+        finally:
+            live_stream.close()
         assert not (tmp_path / "logs").exists()
         assert replay.max_bytes == DEFAULT_REPLAY_BUFFER_BYTES
     finally:
@@ -219,6 +249,9 @@ def test_dtach_replay_buffer_reuses_the_transcript_observer(tmp_path, monkeypatc
     payload = b"logged shell output\r\n"
     accepts = []
     sent = threading.Event()
+    send_live = threading.Event()
+    live_sent = threading.Event()
+    live_payload = b"recorded-live-output|"
     server_errors = []
 
     def serve_observer():
@@ -230,6 +263,9 @@ def test_dtach_replay_buffer_reuses_the_transcript_observer(tmp_path, monkeypatc
                 read_exact(connection, 10)
                 connection.sendall(payload)
                 sent.set()
+                if send_live.wait(5):
+                    connection.sendall(live_payload)
+                    live_sent.set()
                 while connection.recv(1):
                     pass
         except Exception as exc:
@@ -259,6 +295,15 @@ def test_dtach_replay_buffer_reuses_the_transcript_observer(tmp_path, monkeypatc
             time.sleep(0.02)
 
         assert snapshot == payload
+        live_stream, initial_snapshot = replay.open_live_stream("lab")
+        try:
+            live_stream.settimeout(3)
+            assert initial_snapshot == payload
+            send_live.set()
+            assert read_exact(live_stream, len(live_payload)) == live_payload
+            assert live_sent.wait(2)
+        finally:
+            live_stream.close()
         assert payload in active_raw.read_bytes()
         assert accepts == [1]  # replay reused the logger's observer connection
     finally:
@@ -269,3 +314,128 @@ def test_dtach_replay_buffer_reuses_the_transcript_observer(tmp_path, monkeypatc
     assert not server_errors
     assert output_tap.active_id("lab") is None
     assert dict(log_status(spec, "lab"))[recording.directory.name] == "closed"
+
+
+
+def test_replay_control_live_handoff_is_snapshot_then_ordered_live_bytes(tmp_path):
+    import struct
+
+    from ssh_hub_manager.replay_control import (
+        ReplayControlHub,
+        prepare_replay_control_socket,
+    )
+    from ssh_hub_manager.replay_buffer import (
+        REPLAY_PROTOCOL_MAGIC,
+        REPLAY_REQUEST_LIVE,
+    )
+
+    buffer = BoundedReplayBuffer(128)
+    buffer.append(b"before-attach|")
+    server = prepare_replay_control_socket(tmp_path / "replay.sock")
+    hub = ReplayControlHub(server, buffer)
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client.settimeout(2)
+        client.connect(str(tmp_path / "replay.sock"))
+        client.sendall(REPLAY_REQUEST_LIVE)
+        hub.accept_one()
+
+        for connection in hub.writable_clients():
+            hub.flush(connection)
+
+        magic, size = struct.unpack("!4sI", read_exact(client, 8))
+        assert magic == REPLAY_PROTOCOL_MAGIC
+        snapshot = read_exact(client, size)
+        assert snapshot == b"before-attach|"
+
+        # Each publish occurs after the subscriber has been registered. It must
+        # follow the snapshot exactly once and in the same order.
+        hub.publish(b"live-one|")
+        hub.publish(b"live-two|")
+        for connection in hub.writable_clients():
+            hub.flush(connection)
+
+        assert read_exact(client, len(b"live-one|live-two|")) == b"live-one|live-two|"
+    finally:
+        client.close()
+        hub.close()
+        server.close()
+
+
+def test_replay_control_handoff_boundary_handles_both_event_orders(tmp_path):
+    from ssh_hub_manager.replay_control import (
+        ReplayControlHub,
+        prepare_replay_control_socket,
+    )
+    from ssh_hub_manager.replay_buffer import REPLAY_REQUEST_LIVE
+
+    # Event order A: observer bytes are processed before LIVE is accepted.
+    buffer_a = BoundedReplayBuffer(128)
+    server_a = prepare_replay_control_socket(tmp_path / "a.sock")
+    hub_a = ReplayControlHub(server_a, buffer_a)
+    client_a = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client_a.settimeout(2)
+        client_a.connect(str(tmp_path / "a.sock"))
+        client_a.sendall(REPLAY_REQUEST_LIVE)
+        hub_a.publish(b"before-boundary")
+        hub_a.accept_one()
+        for connection in hub_a.writable_clients():
+            hub_a.flush(connection)
+        header = read_exact(client_a, 8)
+        import struct
+        magic, size = struct.unpack("!4sI", header)
+        assert magic == b"SHR1"
+        assert read_exact(client_a, size) == b"before-boundary"
+    finally:
+        client_a.close()
+        hub_a.close()
+        server_a.close()
+
+    # Event order B: LIVE is accepted before the next observer chunk.
+    buffer_b = BoundedReplayBuffer(128)
+    server_b = prepare_replay_control_socket(tmp_path / "b.sock")
+    hub_b = ReplayControlHub(server_b, buffer_b)
+    client_b = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client_b.settimeout(2)
+        client_b.connect(str(tmp_path / "b.sock"))
+        client_b.sendall(REPLAY_REQUEST_LIVE)
+        hub_b.accept_one()
+        hub_b.publish(b"after-boundary")
+        for connection in hub_b.writable_clients():
+            hub_b.flush(connection)
+        import struct
+        magic, size = struct.unpack("!4sI", read_exact(client_b, 8))
+        assert magic == b"SHR1"
+        assert read_exact(client_b, size + len(b"after-boundary")) == b"after-boundary"
+    finally:
+        client_b.close()
+        hub_b.close()
+        server_b.close()
+
+
+def test_replay_control_drops_slow_client_instead_of_growing_unbounded_queue(tmp_path):
+    from ssh_hub_manager.replay_control import (
+        ReplayControlHub,
+        prepare_replay_control_socket,
+    )
+    from ssh_hub_manager.replay_buffer import REPLAY_REQUEST_LIVE
+
+    buffer = BoundedReplayBuffer(16)
+    buffer.append(b"12345678")
+    server = prepare_replay_control_socket(tmp_path / "slow.sock")
+    hub = ReplayControlHub(server, buffer, max_pending_bytes=24)
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        client.connect(str(tmp_path / "slow.sock"))
+        client.sendall(REPLAY_REQUEST_LIVE)
+        hub.accept_one()
+        assert len(hub.writable_clients()) == 1
+        hub.publish(b"more-than-remaining-room")
+        assert hub.writable_clients() == ()
+        assert hub.readable_clients() == ()
+    finally:
+        client.close()
+        hub.close()
+        server.close()

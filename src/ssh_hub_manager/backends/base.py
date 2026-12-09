@@ -47,7 +47,7 @@ class TerminalAttachRestorer(Protocol):
 
     mode: TerminalRestoreMode
 
-    def attach(self, name: str, live_attach: Callable[[], int]) -> int:
+    def attach(self, name: str, live_attach: Callable[[int | None], int]) -> int:
         """Restore this client's view, then perform the normal runtime attach."""
         ...
 
@@ -66,7 +66,7 @@ class DirectTerminalAttachRestorer:
 
     def attach(self, name: str, live_attach: Callable[[], int]) -> int:
         """Delegate once; native restoration remains owned by the runtime."""
-        return live_attach()
+        return live_attach(None)
 
 
 class SessionRuntime(Protocol):

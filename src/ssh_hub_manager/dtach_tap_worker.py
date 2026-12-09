@@ -16,7 +16,7 @@ from .backends.base import BackendError
 from .backends.dtach_runtime import _proc_start_time
 from .dtach_output import connect_observer, write_tap_state
 from .replay_buffer import BoundedReplayBuffer
-from .replay_control import prepare_replay_control_socket, serve_replay_control
+from .replay_control import ReplayControlHub, prepare_replay_control_socket
 
 
 def main(argv=None) -> int:
@@ -38,6 +38,7 @@ def main(argv=None) -> int:
     owns_lock = False
     observer = None
     control = None
+    hub = None
     stop_requested = False
 
     def request_stop(_signum, _frame):
@@ -80,7 +81,7 @@ def main(argv=None) -> int:
         if command:
             # The recorder replaces this launcher process, retaining its PID
             # and tap lock. It reads the observer socket as stdin and owns both
-            # transcript writing and replay-buffer control.
+            # transcript writing and replay/live fan-out.
             env = os.environ.copy()
             env["SSH_HUB_REPLAY_SOCKET"] = str(args.replay_socket)
             env["SSH_HUB_REPLAY_MAX_BYTES"] = str(args.max_replay_bytes)
@@ -90,35 +91,53 @@ def main(argv=None) -> int:
             os.set_inheritable(lock_fd, True)
             os.execvpe(command[0], command, env)
 
-        # Logging is disabled: this same worker maintains the buffer directly.
+        # Logging is disabled: this worker owns the bounded buffer and fan-out.
         control = prepare_replay_control_socket(args.replay_socket)
+        hub = ReplayControlHub(control, buffer)
         observer.setblocking(False)
         while not stop_requested:
+            readers = [observer, control, *hub.readable_clients()]
+            writers = list(hub.writable_clients())
             try:
-                readable, _, _ = select.select([observer, control], [], [], 0.2)
+                readable, writable, _ = select.select(
+                    readers, writers, [], 0.2
+                )
             except InterruptedError:
                 continue
 
-            if control in readable:
-                try:
-                    serve_replay_control(control, buffer)
-                except OSError:
-                    # A failed local snapshot request must not stop PTY capture.
-                    pass
-
+            # Process PTY bytes before new LIVE requests. The event-loop order
+            # defines the handoff boundary: old bytes enter the snapshot and
+            # later bytes enter the live queue.
             if observer in readable:
                 try:
                     chunk = observer.recv(65536)
                 except BlockingIOError:
-                    continue
-                if not chunk:
+                    chunk = None
+                if chunk == b"":
                     break
-                buffer.append(chunk)
+                if chunk:
+                    hub.publish(chunk)
+
+            for client in tuple(hub.readable_clients()):
+                if client in readable:
+                    hub.check_client(client)
+
+            if control in readable:
+                try:
+                    hub.accept_one()
+                except (OSError, ValueError):
+                    # A failed local control request must not stop PTY capture.
+                    pass
+
+            for client in writable:
+                hub.flush(client)
 
     except (OSError, BackendError, ValueError) as exc:
         print(f"SSH Hub dtach observer: {exc}", file=sys.stderr)
         return 1
     finally:
+        if hub is not None:
+            hub.close()
         if observer is not None:
             observer.close()
         if control is not None:

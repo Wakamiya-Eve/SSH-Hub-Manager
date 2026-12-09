@@ -37,11 +37,15 @@ Dtach does not retain tmux-style scrollback or reconstruct previous screen conte
 
 Upstream dtach 0.9 broadcasts PTY output to all attached clients. DtachPTYOutputTap creates one dedicated observer connection to the session's Unix socket. The observer sends the dtach 0.9 `MSG_ATTACH` and `MSG_REDRAW/REDRAW_NONE` control packets; `REDRAW_NONE` prevents it from overwriting the window size selected by real interactive clients.
 
-With logging enabled, the launcher execs the existing `session_log record` process in place. The Recorder inherits the observer socket as stdin and maintains the bounded replay buffer while writing the normal transcript. This adds no recorder child process. With logging disabled, the launcher itself runs in buffer-only mode. Both paths use one observer connection, one worker process and one PTY.
+With logging enabled, the launcher execs the existing `session_log record` process in place. The Recorder inherits the observer socket as stdin and maintains the bounded replay buffer and live fan-out while writing the normal transcript. This adds no recorder child process. With logging disabled, the launcher itself runs in buffer-only mode. Both paths use one observer connection, one worker process and one PTY.
 
 The replay buffer defaults to 256 KiB per session and is hard-capped at 4 MiB. It is not the transcript archive and does not scan RAW/TXT files. Recognized ordinary-shell clear/reset sequences discard pre-clear bytes. The buffer is process-resident and disappears when the observer stops or the session terminates. In managed mode it survives listener restarts with the observer service.
 
-`DtachRawReplayRestorer` can write a snapshot to the new client's terminal before invoking the normal dtach attach exactly once. SH14-01/02 expose and test this path, but SessionCoordinator integration is deliberately deferred to SH14-04. Full-screen VT state is not reconstructed.
+The private replay control socket supports PING, SNAPSHOT and LIVE requests. A LIVE request captures the current bounded snapshot and registers the client as a live subscriber in the same event-loop turn. Later observer chunks are queued behind the snapshot. Therefore each chunk is either part of the snapshot or part of the live stream, never both or neither. Per-client pending output is bounded; a slow subscriber is disconnected rather than blocking the shared observer or growing memory without limit.
+
+`DtachRawReplayRestorer` writes the snapshot and subsequent live bytes only to the attaching client's stdout. It then runs one normal dtach attach with stdout redirected to `DEVNULL`; dtach continues to own keyboard input, terminal raw mode and resize handling, while its duplicate output is discarded. The restorer clears the new terminal before replay and restores cursor visibility on exit. SH14-03 implements this ordered handoff; SH14-04 connects it to SessionCoordinator.
+
+This is RAW output replay, not VT screen reconstruction. Cursor position, alternate-screen state, terminal modes and exact visible rows are not reconstructed. Full-screen applications remain outside this implementation.
 
 The observer packet layout is an internal dtach 0.9 client protocol, not a documented stable public API. The implementation pins the accepted version to dtach 0.9 and fails environment/configuration checks for other versions until the protocol is revalidated. Do not silently remove this version check or assume future dtach versions are wire-compatible.
 

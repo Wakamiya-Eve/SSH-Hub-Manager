@@ -37,28 +37,45 @@ reattachment shows the post-clear view rather than resurrecting cleared output.
 The buffer is not a second transcript archive.
 
 `TerminalAttachRestorer.attach(name, live_attach)` is the backend-neutral
-contract. For a connection that proceeds to interactive mode, the strategy
-invokes the supplied normal runtime attach exactly once:
+contract. The callback accepts an optional stdout target: NATIVE and
+UNSUPPORTED adapters pass `None`; RAW_REPLAY redirects the native dtach
+client's stdout to `DEVNULL` because the shared observer stream supplies
+display output while dtach continues to own terminal input, raw mode and
+window-size handling. Every strategy invokes the normal runtime attach once.
 
 | Mode | Meaning | Attach behavior |
 |---|---|---|
 | `NATIVE` | The runtime already owns terminal restoration (for example, tmux). | Delegate directly to the native runtime attach. Do not perform RAW replay as well. |
-| `RAW_REPLAY` | The runtime has no native retained screen (for example, dtach). | Replay a bounded portion of the current session's output to this new client's terminal, then hand off to the normal live attach. Never replay into the shared PTY. |
+| `RAW_REPLAY` | The runtime has no native retained screen (for example, dtach). | Atomically subscribe to the observer's ordered live stream, write the bounded snapshot to this client's terminal, then write every later byte from that same stream. Attach dtach once for input only; suppress its duplicate output. Never replay into the shared PTY. |
 | `UNSUPPORTED` | The runtime cannot restore prior terminal content. | Open the normal live attach without replay; do not block the connection or claim that restoration occurred. |
 
-`DirectTerminalAttachRestorer` is the minimal pass-through implementation for
-`NATIVE` and `UNSUPPORTED`. It invokes the runtime callback once and performs
-no additional restoration. A RAW_REPLAY adapter will be added separately; it
-must not read transcript archives.
+The dtach observer and ReplayControlHub run on one event-loop thread. When a
+LIVE request is accepted, the hub captures the current buffer and registers
+the subscriber in the same event-loop turn. Every observer chunk is therefore
+either processed before the request and included in the snapshot, or processed
+after registration and queued as live output. The snapshot and live queue
+cannot overlap or leave a gap at that boundary. Bytes already waiting in the
+observer socket are handled in the same ordered stream; the boundary is the
+observer reader's processing order, not a wall-clock timestamp.
 
-The first RAW_REPLAY implementation targets ordinary interactive shells.
-Full-screen applications may require VT-aware state such as cursor position,
-alternate-screen state, terminal modes, and dimensions. This remains a future
-adapter behind the same `TerminalAttachRestorer` contract; SH-14-00 adds no VT
-parser, emulator, or snapshot format.
+Each subscriber has a bounded pending queue. A client that cannot consume
+output fast enough is disconnected rather than allowing unbounded memory
+growth or blocking the shared PTY observer. The buffer itself remains bounded
+at 256 KiB by default and 4 MiB maximum.
 
-SH-14-00 defines these types and semantics only. It does not yet wire a
-restorer into SessionCoordinator or change either backend's runtime behavior.
+The RAW restorer clears the incoming terminal before replay, matching dtach's
+normal attach behavior, and restores cursor visibility when the attach ends.
+The dtach client process still handles keyboard input, terminal raw mode,
+window-size reporting and SIGWINCH; its stdout is suppressed so only the
+ordered observer stream reaches the new client.
+
+This is RAW replay, not a VT screen snapshot. It does not reconstruct cursor
+position, alternate-screen state, terminal modes, or exact visible rows.
+Full-screen applications remain outside this first implementation.
+
+SH14-00 through SH14-03 define and test the contract, bounded buffer and
+gap-free replay/live handoff. SH14-04 wires backend-selected strategies into
+SessionCoordinator.open_session and Gateway.
 
 ## PTY output tap
 

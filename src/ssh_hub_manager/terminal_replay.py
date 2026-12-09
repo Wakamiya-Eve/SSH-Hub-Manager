@@ -1,11 +1,14 @@
-"""dtach RAW replay buffer control and per-client replay adapter."""
+"""dtach RAW replay buffer control and ordered per-client live handoff."""
 
 from __future__ import annotations
 
 import os
+import select
 import socket
 import struct
+import subprocess
 import sys
+import threading
 import time
 import uuid
 from typing import Callable
@@ -16,6 +19,7 @@ from .dtach_output import DtachPTYOutputTap, replay_socket_path
 from .replay_buffer import (
     DEFAULT_REPLAY_BUFFER_BYTES,
     REPLAY_PROTOCOL_MAGIC,
+    REPLAY_REQUEST_LIVE,
     REPLAY_REQUEST_PING,
     REPLAY_REQUEST_SNAPSHOT,
     BoundedReplayBuffer,
@@ -38,8 +42,8 @@ class DtachReplayBuffer:
     """Manage the per-session observer and request bounded in-memory snapshots.
 
     The worker shares DtachPTYOutputTap's single observer connection. If a
-    transcript recorder already owns that tap, the same worker also maintains
-    this buffer; no second observer or PTY is created.
+    transcript recorder already owns that tap, the same process maintains the
+    buffer and serves ordered per-client live streams.
     """
 
     def __init__(
@@ -133,6 +137,36 @@ class DtachReplayBuffer:
             raise BackendError(f"dtach replay buffer is not running: {name}")
         return self._request(name, REPLAY_REQUEST_SNAPSHOT)
 
+    def open_live_stream(self, name: str) -> tuple[socket.socket, bytes]:
+        """Atomically register a live subscriber and return its initial snapshot.
+
+        The control server captures the snapshot and registers the socket in one
+        event-loop turn. Every later observer chunk is queued behind that
+        snapshot, so the caller sees no gap, overlap or reordering.
+        """
+        validate_session_name(name)
+        if self.output_tap.active_id(name) is None:
+            raise BackendError(f"dtach replay buffer is not running: {name}")
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(2.0)
+            connection.connect(str(replay_socket_path(self.runtime, name)))
+            connection.sendall(REPLAY_REQUEST_LIVE)
+            header = _recv_exact(connection, 8)
+            magic, size = struct.unpack("!4sI", header)
+            if magic != REPLAY_PROTOCOL_MAGIC:
+                raise BackendError("unsupported dtach replay live-stream protocol")
+            if size > self.max_bytes:
+                raise BackendError("dtach replay worker returned an oversized snapshot")
+            snapshot = _recv_exact(connection, size) if size else b""
+            connection.setblocking(False)
+            return connection, snapshot
+        except (OSError, BackendError) as exc:
+            connection.close()
+            if isinstance(exc, BackendError):
+                raise
+            raise BackendError(f"cannot open dtach replay live stream: {exc}") from exc
+
     def stop(self, name: str) -> None:
         """Stop a buffer-only worker; do not accidentally stop a transcript tap."""
         validate_session_name(name)
@@ -148,7 +182,7 @@ class DtachReplayBuffer:
 
 
 class DtachRawReplayRestorer:
-    """Replay a bounded snapshot to the attaching client's terminal, then attach."""
+    """Restore a client snapshot, then stream every later byte in exact order."""
 
     mode = TerminalRestoreMode.RAW_REPLAY
 
@@ -171,12 +205,73 @@ class DtachRawReplayRestorer:
                 raise OSError("terminal replay write made no progress")
             view = view[written:]
 
-    def attach(self, name: str, live_attach: Callable[[], int]) -> int:
-        """Write replay only to this client's stdout, then invoke live attach once."""
-        snapshot = self.replay_buffer.snapshot(name)
-        if snapshot:
-            self._write(snapshot)
-        return live_attach()
+    def attach(
+        self,
+        name: str,
+        live_attach: Callable[[int | None], int],
+    ) -> int:
+        """Replay to this client's stdout while dtach carries only its input."""
+        stream, snapshot = self.replay_buffer.open_live_stream(name)
+        completed = threading.Event()
+        result: list[int] = []
+        errors: list[BaseException] = []
+
+        def run_live_attach() -> None:
+            try:
+                # dtach still owns terminal input/raw-mode/resize handling. Its
+                # output is suppressed because the observer stream is canonical.
+                result.append(live_attach(subprocess.DEVNULL))
+            except BaseException as exc:
+                errors.append(exc)
+            finally:
+                completed.set()
+
+        attach_thread = threading.Thread(
+            target=run_live_attach,
+            name=f"dtach-attach-{name}",
+            daemon=True,
+        )
+        try:
+            # Match dtach's own attach behavior, which clears the incoming
+            # terminal before displaying the restored byte stream.
+            self._write(b"\x1b[H\x1b[J")
+            if snapshot:
+                self._write(snapshot)
+            attach_thread.start()
+
+            while True:
+                if completed.is_set():
+                    readable, _, _ = select.select([stream], [], [], 0.05)
+                    if not readable:
+                        break
+                else:
+                    readable, _, _ = select.select([stream], [], [], 0.2)
+                    if not readable:
+                        continue
+
+                try:
+                    chunk = stream.recv(65536)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    if completed.wait(0.5):
+                        break
+                    raise BackendError(
+                        "dtach replay live stream ended while the terminal was attached"
+                    )
+                self._write(chunk)
+
+            attach_thread.join(timeout=1.0)
+            if errors:
+                raise errors[0]
+            if not result:
+                raise BackendError("dtach attach ended without an exit status")
+            return result[0]
+        finally:
+            stream.close()
+            # dtach normally restores cursor visibility on its stdout. Its
+            # stdout is suppressed here, so preserve that terminal side effect.
+            self._write(b"\x1b[?25h")
 
 
 __all__ = ["DtachReplayBuffer", "DtachRawReplayRestorer"]

@@ -11,6 +11,7 @@ MAX_REPLAY_BUFFER_BYTES = 4 * 1024 * 1024
 REPLAY_PROTOCOL_MAGIC = b"SHR1"
 REPLAY_REQUEST_PING = b"PING"
 REPLAY_REQUEST_SNAPSHOT = b"SNAP"
+REPLAY_REQUEST_LIVE = b"LIVE"
 
 # Ordinary-shell clear/reset sequences. This is deliberately not a VT parser.
 _CLEAR_SEQUENCE = re.compile(

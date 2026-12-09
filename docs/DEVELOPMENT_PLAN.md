@@ -212,13 +212,29 @@ separate and are never the source of terminal restoration.
   without SH-06 logging or transcript files. When logging is enabled, the
   existing Recorder maintains the buffer in-process; it does not open a second
   dtach observer connection or spawn a recorder child.
-- **SH14-03 — Replay/live handoff:** guarantee one live attach and validate
-  output ordering, with no missing or duplicated bytes.
+- **SH14-03 — Replay/live handoff (complete):** add an atomic LIVE subscription
+  to the observer control socket. The single observer event loop orders each
+  output chunk either before the subscription (inside its snapshot) or after
+  it (in the client's bounded live queue). The new client receives the
+  snapshot followed by every subsequent byte in order, with no gap or overlap.
+  The dtach attach process remains responsible for input, terminal mode and
+  resize handling; its stdout is suppressed to prevent duplicate output.
+  Per-client pending queues are bounded and slow clients are disconnected.
 - **SH14-04 — Coordinator integration:** select the backend's declared
   restoration strategy. Native backends such as tmux use their existing attach
   exactly once; dtach uses RAW_REPLAY; unsupported backends attach directly.
-- **SH14-05/06 — Regression and live acceptance:** verify both backends and
-  MobaXterm reconnect behavior, including that a new client's restoration does
-  not alter existing clients.
+- **SH14-05 — Automated regression:** exercise tmux native attach, dtach RAW
+  replay, multi-client isolation, no duplicate output, transcript coexistence
+  and the shared SessionCoordinator path. This is test work, not another
+  production feature milestone.
+- **SH14-06 — MobaXterm live acceptance:** manually validate real SSH client
+  reconnect, restored terminal view, continued live output, resize, multiple
+  clients and disconnect. This is deployment/client acceptance; code changes
+  are only needed if a defect is found.
 
-SH14-00 through SH14-02 define and test the contract, RAW replay adapter and bounded dtach buffer. They do not yet wire restoration into SessionCoordinator or Gateway. SSH authentication, Session Identity and SessionRuntime lifecycle remain unchanged.
+SH14-00 through SH14-03 implement and test the restore contract, bounded
+current-view buffer and atomic replay/live handoff. SH14-04 integrates the
+backend adapters. SH14-05 is automated regression testing; SH14-06 is manual
+MobaXterm acceptance. Neither stage defines additional core runtime features.
+SSH authentication, Session Identity and SessionRuntime lifecycle remain
+unchanged.

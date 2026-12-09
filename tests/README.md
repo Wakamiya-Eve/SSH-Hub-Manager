@@ -37,3 +37,10 @@ byte-for-byte capture, buffer cap, clear/reset invalidation, client-only replay
 ordering, buffer-only operation without transcript logging, and reuse of the
 single observer when transcript recording is enabled. These tests do not claim
 gap-free replay/live handoff; that is SH14-03.
+
+
+SH14-03 adds the atomic replay/live subscription tests. They verify both
+possible event-loop orders at the handoff boundary, exact snapshot-before-live
+byte order, multi-chunk live ordering, bounded slow-client disconnection, and
+the RAW restorer's single input-only dtach attach with its stdout suppressed.
+Buffer-only and transcript-enabled observer paths are both exercised.

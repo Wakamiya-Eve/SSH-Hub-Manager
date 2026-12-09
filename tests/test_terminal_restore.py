@@ -13,15 +13,15 @@ from ssh_hub_manager.backends import (
 def test_direct_restorer_invokes_live_attach_exactly_once(mode):
     calls = []
 
-    def live_attach():
-        calls.append("attach")
+    def live_attach(stdout):
+        calls.append(("attach", stdout))
         return 17
 
     restorer = DirectTerminalAttachRestorer(mode)
 
     assert restorer.mode is mode
     assert restorer.attach("n2830-default", live_attach) == 17
-    assert calls == ["attach"]
+    assert calls == [("attach", None)]
 
 
 def test_direct_restorer_rejects_raw_replay_mode():

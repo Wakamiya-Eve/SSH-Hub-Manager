@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .models import LogSettings
 from .replay_buffer import BoundedReplayBuffer
-from .replay_control import prepare_replay_control_socket, serve_replay_control
+from .replay_control import ReplayControlHub, prepare_replay_control_socket
 
 
 class LogError(RuntimeError):
@@ -288,7 +288,7 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
     previous_sigterm = signal.getsignal(signal.SIGTERM) if can_handle_sigterm else None
     replay_server = None
     replay_socket = None
-    replay_buffer = None
+    replay_hub = None
 
     def request_stop(_signum, _frame):
         nonlocal stop_requested
@@ -310,6 +310,7 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
             replay_socket = Path(replay_socket_value)
             _private_dir(replay_socket.parent, create=False)
             replay_server = prepare_replay_control_socket(replay_socket)
+            replay_hub = ReplayControlHub(replay_server, replay_buffer)
 
         _private_dir(directory, create=False)
         with _lock(directory):
@@ -319,27 +320,42 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
         last_maintenance = time.monotonic() - 60
         while not stop_requested:
             readers = [fd]
-            if replay_server is not None:
-                readers.append(replay_server)
+            writers = []
+            if replay_hub is not None:
+                readers.extend(
+                    [replay_server, *replay_hub.readable_clients()]
+                )
+                writers.extend(replay_hub.writable_clients())
             try:
-                ready, _, _ = select.select(readers, [], [], 1)
+                ready, writable, _ = select.select(readers, writers, [], 1)
             except InterruptedError:
-                ready = []
+                ready, writable = [], []
 
-            if replay_server is not None and replay_server in ready:
-                try:
-                    serve_replay_control(replay_server, replay_buffer)
-                except OSError:
-                    # A failed local snapshot request must not stop transcript capture.
-                    pass
-
+            # Read and publish PTY bytes before accepting a new LIVE subscriber.
+            # This gives every subscriber one exact snapshot/live boundary.
             if fd in ready:
                 data = os.read(fd, 65536)
                 if not data:
                     break
-                if replay_buffer is not None:
-                    replay_buffer.append(data)
+                if replay_hub is not None:
+                    replay_hub.publish(data)
                 write_chunk(directory, data, spec.settings)
+
+            if replay_hub is not None:
+                for client in tuple(replay_hub.readable_clients()):
+                    if client in ready:
+                        replay_hub.check_client(client)
+
+                if replay_server in ready:
+                    try:
+                        replay_hub.accept_one()
+                    except (OSError, ValueError):
+                        # A failed local control request must not stop capture.
+                        pass
+
+                for client in writable:
+                    replay_hub.flush(client)
+
             rotate_if_due(directory, spec.settings)
             if time.monotonic() - last_maintenance >= 60:
                 prune(spec, name)
@@ -356,6 +372,8 @@ def run_logger(directory: Path, spec: LogSpec, *, fd: int = 0):
             pass
         raise
     finally:
+        if replay_hub is not None:
+            replay_hub.close()
         if replay_server is not None:
             replay_server.close()
         if replay_server is not None and replay_socket is not None:
