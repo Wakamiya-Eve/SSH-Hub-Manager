@@ -158,15 +158,9 @@ def test_resume_existing_runtime_attaches_without_relaunch(configured):
 def test_resume_requires_existing_runtime_and_does_not_create(configured):
     _, config, _, _ = configured
     backend = FakeBackend()
-    env = {
-        "SSH_TTY": "/dev/pts/1",
-        "SSH_HUB_SESSION_MODE": "resume",
-        "SSH_HUB_SESSION_ID": "a83f29d17c4e6b908a2d51f3e7c60942",
-        "SSH_HUB_RUNTIME_SESSION": (
-            "g-" + __import__("hashlib").sha256(b"test-default").hexdigest()[:12]
-            + "-a83f29d17c4e6b908a2d51f3e7c60942"
-        ),
-    }
+    env = _session_env(
+        "test-default", "a83f29d17c4e6b908a2d51f3e7c60942", "resume"
+    )
     from ssh_hub_manager.gateway.shell import dispatch_shell
     from ssh_hub_manager.backends.base import BackendError
     with pytest.raises(BackendError, match="does not exist"):

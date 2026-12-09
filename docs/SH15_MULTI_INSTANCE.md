@@ -38,11 +38,11 @@ Session and do not consume the persistent-shell identity.
 
 A dynamic runtime is named:
 
-`g-<first 12 hex chars of SHA256(configured-session)>-<32 hex Session ID>`
+`g-<first 24 hex chars of SHA256(configured-session)>-<32 hex Session ID>`
 
 The result uses a 96-bit configured-session namespace prefix, is deterministic,
-valid under the existing backend session-name contract, and at most 59 characters. The legacy shared runtime retains the
-configured Session name and is not migrated.
+valid under the existing backend session-name contract, and at most 59 characters.
+The legacy shared runtime retains the configured Session name and is not migrated.
 
 No database, background registry, or additional resident service is introduced.
 The configured Session remains the source of target, profile, credential and
@@ -84,12 +84,18 @@ hub session-close n2830-default+<Session-ID>
   policy while selecting the mapped dynamic runtime. Multiple Shell channels
   on one frontend transport reuse its one runtime identity; new transports
   receive independent identities.
-- **SH15-04 — Lifecycle and transcripts:** list, status, archive, detach, close
-  and log status resolve dynamic references to the same runtime.
-- **SH15-05 — Automated regression:** independent runtimes, same-transport
-  multiple channels, strict resume, shared compatibility, logging/Replay
-  isolation, SFTP/Exec non-regression, and invalid username rejection.
-- **SH15-06 — MobaXterm acceptance:** create two profiles, save each assigned
+- **SH15-04 — Strict resume:** verify that an absent or dead Runtime is
+  rejected without creating a replacement; verify that an existing Runtime is
+  restored and attached exactly once.
+- **SH15-05 — Transcript / Replay isolation:** verify independent Recorder,
+  RAW/TXT files, current-view buffers and observer control sockets.
+- **SH15-06 — CLI lifecycle management:** list, status, archive, log status,
+  detach and close accept dynamic Session references without affecting peers.
+- **SH15-07 — Automated regression:** concurrent independent runtimes,
+  same-transport multiple channels, strict resume, shared compatibility,
+  logging/Replay isolation, SFTP/Exec non-regression, and invalid username
+  rejection.
+- **SH15-08 — MobaXterm acceptance:** create two profiles, save each assigned
   username, verify independent cwd/process/environment, disconnect and resume
   each, test gateway restart persistence, and verify explicit shared mode.
 

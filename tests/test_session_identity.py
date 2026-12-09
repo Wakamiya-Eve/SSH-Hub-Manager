@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from ssh_hub_manager.gateway.session_identity import (
@@ -61,7 +63,8 @@ def test_runtime_names_are_scoped_by_configured_session():
     )
     runtime_name = runtime_name_for_session_id("x" * 64, session_id)
     assert len(runtime_name) <= 64
-    assert runtime_name.startswith("g-" + __import__("hashlib").sha256(b"x" * 64).hexdigest()[:24] + "-")
+    expected_prefix = hashlib.sha256(b"x" * 64).hexdigest()[:24]
+    assert runtime_name.startswith(f"g-{expected_prefix}-")
 
 
 def test_cli_reference_round_trip(configured):
