@@ -109,6 +109,66 @@ def test_filter_handles_split_escape_and_utf8():
     assert f.feed(b"\xad\x1b[0m\n", final=True) == "中\n"
 
 
+
+def test_filter_handles_shell_carriage_return_and_line_erasure():
+    f = TextFilter()
+    assert f.feed(b"progress 100%\r\x1b[") == ""
+    assert f.feed(b"Kprogress 20%\r\n\r\n", final=True) == "progress 20%\n\n"
+
+
+def test_filter_handles_readline_command_redraw():
+    command = b"printf 'SH14_06_MULTI_A_TO_B\\n'"
+    raw = (
+        b"host:/tmp$ \x1b[7m"
+        + command
+        + b"\x1b[27m"
+        + b"\x08" * len(command)
+        + command
+        + b"\r\n"
+    )
+    f = TextFilter()
+    assert f.feed(raw[:20]) == ""
+    assert f.feed(raw[20:], final=True) == "host:/tmp$ " + command.decode() + "\n"
+
+
+def test_filter_handles_horizontal_cursor_edits_and_partial_line():
+    f = TextFilter()
+    assert f.feed(b"abc\b \bd\r\n") == "abd\n"
+    assert f.feed(b"abcdef\x1b[3DXY\r\nlast", final=True) == "abcXYf\nlast"
+
+
+def test_export_text_preserves_raw_and_normalizes_shell_redraw(spec):
+    instance = new_instance(spec, "lab")
+    command = b"printf 'SH14_06_MULTI_A_TO_B\\n'"
+    data = (
+        b"progress 100%\r\x1b[Kprogress 20%\r\n"
+        + b"host$ \x1b[7m"
+        + command
+        + b"\x1b[27m"
+        + b"\x08" * len(command)
+        + command
+        + b"\r\n"
+        + b"\r\x1b[?2004l\rSH14_06_MULTI_A_TO_B\r\n"
+    )
+
+    write_chunk(instance, data, spec.settings)
+    raw, = archive_session(spec, "lab")
+
+    assert raw.read_bytes() == data
+    assert raw.with_suffix(".txt").read_text() == (
+        "progress 20%\n"
+        + "host$ "
+        + command.decode()
+        + "\n"
+        + "SH14_06_MULTI_A_TO_B\n"
+    )
+
+
+def test_filter_discards_overlong_csi_without_corrupting_following_text():
+    f = TextFilter()
+    raw = b"before\x1b[" + b"1" * 100 + b"mvisible\n"
+    assert f.feed(raw, final=True) == "beforevisible\n"
+
 def test_insecure_log_directory_and_invalid_name(spec):
     spec.root.mkdir(mode=0o755)
     with pytest.raises(LogError, match="private"):

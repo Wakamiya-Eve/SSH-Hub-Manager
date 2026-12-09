@@ -115,15 +115,72 @@ def mark_startup_failed(directory: Path, detail: str):
 
 
 class TextFilter:
-    """Best-effort plain transcript, not terminal emulation.
+    """Best-effort readable transcript with single-line terminal editing.
 
-    Strip CSI/OSC/control strings and nonprinting controls; decode UTF-8
-    incrementally, preserving printable characters, tabs and newlines.
+    Preserve printable text while applying the common horizontal editing
+    operations emitted by interactive shells (CR, backspace, CSI cursor
+    movement, and CSI erase/insert/delete). This is deliberately not a VT
+    screen emulator: vertical cursor movement and full-screen applications
+    remain faithfully available in the original .raw transcript.
     """
+
+    _MAX_CSI_COUNT = 4096
+    _MAX_CSI_LENGTH = 64
 
     def __init__(self):
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.state = "text"
+        self.csi = ""
+        self.row: list[str] = []
+        self.cursor = 0
+
+    def _put(self, ch: str) -> None:
+        if self.cursor > len(self.row):
+            self.row.extend(" " for _ in range(self.cursor - len(self.row)))
+        if self.cursor == len(self.row):
+            self.row.append(ch)
+        else:
+            self.row[self.cursor] = ch
+        self.cursor += 1
+
+    @classmethod
+    def _count(cls, params: str, default: int = 1) -> int:
+        first = params.split(";", 1)[0] if params else ""
+        if not first or not first.isdecimal() or len(first) > 10:
+            return default
+        value = int(first)
+        return min(max(value, 1), cls._MAX_CSI_COUNT)
+
+    def _apply_csi(self, final: str, params: str) -> None:
+        # DEC/private modes and other parameter families do not edit text.
+        if params.startswith(("?", ">", "!", "<")):
+            return
+
+        first = params.split(";", 1)[0] if params else ""
+
+        if final == "K":
+            # EL: erase from cursor to end, start to cursor, or the whole row.
+            if first in ("", "0"):
+                del self.row[self.cursor:]
+            elif first == "1":
+                end = min(self.cursor + 1, len(self.row))
+                self.row[:end] = [" "] * end
+            elif first == "2":
+                # Erasing a line does not move the terminal cursor.
+                self.row.clear()
+        elif final in ("C", "a"):
+            self.cursor += self._count(params)
+        elif final == "D":
+            self.cursor = max(0, self.cursor - self._count(params))
+        elif final == "G":
+            self.cursor = self._count(params) - 1
+        elif final == "P":
+            del self.row[self.cursor:self.cursor + self._count(params)]
+        elif final == "@":
+            self.row[self.cursor:self.cursor] = [" "] * self._count(params)
+        elif final == "X":
+            end = min(len(self.row), self.cursor + self._count(params))
+            self.row[self.cursor:end] = [" "] * (end - self.cursor)
 
     def feed(self, data: bytes, *, final: bool = False) -> str:
         out = []
@@ -133,16 +190,23 @@ class TextFilter:
                     self.state = "esc"
                 elif ch == "\x9b":
                     self.state = "csi"
+                    self.csi = ""
                 elif ch in "\x90\x9d\x9e\x9f":
                     self.state = "string"
                 elif ch == "\r":
-                    # CRLF normally emitted by PTYs; CR alone is not a line.
-                    continue
-                elif ch in "\n\t" or ch.isprintable():
-                    out.append(ch)
+                    self.cursor = 0
+                elif ch == "\n":
+                    out.append("".join(self.row).rstrip(" ") + "\n")
+                    self.row = []
+                    self.cursor = 0
+                elif ch in ("\b", "\x7f"):
+                    self.cursor = max(0, self.cursor - 1)
+                elif ch == "\t" or ch.isprintable():
+                    self._put(ch)
             elif self.state == "esc":
                 if ch == "[":
                     self.state = "csi"
+                    self.csi = ""
                 elif ch in "]P^_X":
                     self.state = "string"
                 elif " " <= ch <= "/":
@@ -154,16 +218,41 @@ class TextFilter:
                     self.state = "text"
             elif self.state == "csi":
                 if "@" <= ch <= "~":
+                    self._apply_csi(ch, self.csi)
+                    self.csi = ""
+                    self.state = "text"
+                elif " " <= ch <= "?":
+                    if len(self.csi) < self._MAX_CSI_LENGTH:
+                        self.csi += ch
+                    else:
+                        self.csi = ""
+                        self.state = "csi-discard"
+                else:
+                    self.csi = ""
+                    self.state = "text"
+            elif self.state == "csi-discard":
+                if ch == "\x1b":
+                    self.state = "esc"
+                elif "@" <= ch <= "~":
                     self.state = "text"
             elif self.state == "string":
-                if ch in "\x07\x9c":
+                if ch in ("\x07", "\x9c"):
                     self.state = "text"
                 elif ch == "\x1b":
                     self.state = "string-esc"
             elif self.state == "string-esc":
-                self.state = "text" if ch == "\\" else "string"
-        return "".join(out)
+                if ch == "\\":
+                    self.state = "text"
+                elif ch != "\x1b":
+                    self.state = "string"
 
+        # A final unterminated line is still useful transcript content.
+        if final and self.row:
+            out.append("".join(self.row).rstrip(" "))
+            self.row = []
+            self.cursor = 0
+
+        return "".join(out)
 
 def export_text(raw: Path) -> Path:
     output = raw.with_suffix(".txt")
