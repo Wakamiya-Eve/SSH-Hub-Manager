@@ -235,6 +235,35 @@ def test_coordinator_runs_backend_restore_gate_prepare_and_attach_in_order():
     assert runtime.attach_stdout == [-3]
 
 
+def test_attach_existing_session_prepares_restore_and_attaches_once():
+    runtime = FakeRuntime()
+    runtime.sessions["lab"] = ["already-running"]
+    restorer = FakeTerminalRestorer()
+    coordinator = SessionCoordinator(runtime, terminal_restorer=restorer)
+
+    assert coordinator.attach_existing_session("lab") == 17
+    assert restorer.events == [
+        ("prepare", "lab"),
+        ("attach", "lab"),
+    ]
+    assert runtime.attachments == ["lab"]
+
+
+def test_attach_existing_session_refuses_missing_runtime_without_prepare_or_create():
+    from ssh_hub_manager.backends.base import BackendError
+
+    runtime = FakeRuntime()
+    restorer = FakeTerminalRestorer()
+    coordinator = SessionCoordinator(runtime, terminal_restorer=restorer)
+
+    with pytest.raises(BackendError, match="refusing to create a replacement"):
+        coordinator.attach_existing_session("missing")
+
+    assert runtime.sessions == {}
+    assert runtime.attachments == []
+    assert restorer.events == []
+
+
 def test_coordinator_prepares_existing_session_before_restored_attach():
     runtime = FakeRuntime()
     runtime.sessions["lab"] = ["already-running"]

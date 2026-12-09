@@ -293,31 +293,72 @@ def test_bridge_streams_preserves_raw_bytes_and_half_closes():
 
 
 
-def test_gateway_authentication_selects_session_identity(configured, tmp_path):
+def test_gateway_identity_is_stable_per_transport_and_shared_by_channels(
+    configured, tmp_path
+):
     _, config, _, _ = configured
     server = gateway.GatewaySSHServer(
         config, "test-default", "hubuser", tmp_path / "Xauthority"
     )
 
     assert server.begin_auth("hubuser") is True
-    assert server.public_key_auth_supported() is True
-    first = server.session_identity
-    assert first.mode == "create"
-    assert len(first.session_id) == 32
+    identity = server.session_identity
+    assert identity.mode == "create"
+    assert len(identity.session_id) == 32
 
-    assert server.begin_auth(f"hubuser+{first.session_id}") is True
-    assert server.public_key_auth_supported() is True
-    assert server.session_identity.mode == "resume"
-    assert server.session_identity.runtime_name == first.runtime_name
+    # Repeated authentication callbacks for the same SSH transport must not
+    # mint a second ID.
+    assert server.begin_auth("hubuser") is True
+    assert server.session_identity is identity
 
-    assert server.begin_auth("hubuser+shared") is True
-    assert server.public_key_auth_supported() is True
-    assert server.session_identity.mode == "shared"
-    assert server.session_identity.runtime_name == "test-default"
+    # Each Shell channel on this transport selects the same Runtime.
+    first_channel = server.session_requested()
+    second_channel = server.session_requested()
+    assert isinstance(first_channel, gateway.GatewaySSHSession)
+    assert isinstance(second_channel, gateway.GatewaySSHSession)
+    assert first_channel.gateway.session_identity is identity
+    assert second_channel.gateway.session_identity is identity
 
-    assert server.begin_auth("other-user") is True
-    assert server.public_key_auth_supported() is False
-    assert server.session_requested() is False
+    # A new SSH transport gets a different CREATE identity.
+    other_transport = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "other-Xauthority"
+    )
+    other_transport.begin_auth("hubuser")
+    assert other_transport.session_identity.session_id != identity.session_id
+
+
+def test_gateway_identity_modes_and_username_switch_rejection(configured, tmp_path):
+    _, config, _, _ = configured
+    session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
+
+    resume = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "resume-Xauthority"
+    )
+    assert resume.begin_auth(f"hubuser+{session_id}") is True
+    assert resume.public_key_auth_supported() is True
+    assert resume.session_identity.mode == "resume"
+    assert resume.session_identity.session_id == session_id
+
+    shared = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "shared-Xauthority"
+    )
+    assert shared.begin_auth("hubuser+shared") is True
+    assert shared.public_key_auth_supported() is True
+    assert shared.session_identity.mode == "shared"
+    assert shared.session_identity.runtime_name == "test-default"
+
+    invalid = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "invalid-Xauthority"
+    )
+    assert invalid.begin_auth("other-user") is True
+    assert invalid.public_key_auth_supported() is False
+    assert invalid.session_requested() is False
+
+    # A username change on an already established transport cannot change its
+    # Session identity, even if the replacement username is otherwise valid.
+    assert resume.begin_auth("hubuser+shared") is True
+    assert resume.public_key_auth_supported() is False
+    assert resume.session_requested() is False
 
 
 def test_shell_child_environment_receives_transport_identity_only_for_shell(

@@ -1,6 +1,6 @@
 # SH-15 — Identity-based independent persistent terminals
 
-Status: core implementation started; automated and live acceptance pending.
+Status: SH15-01 through SH15-04 implementation committed; automated execution and live acceptance pending.
 
 ## Goal
 
@@ -40,8 +40,8 @@ A dynamic runtime is named:
 
 `g-<first 12 hex chars of SHA256(configured-session)>-<32 hex Session ID>`
 
-The result is deterministic, valid under the existing backend session-name
-contract, and at most 47 characters. The legacy shared runtime retains the
+The result uses a 96-bit configured-session namespace prefix, is deterministic,
+valid under the existing backend session-name contract, and at most 59 characters. The legacy shared runtime retains the
 configured Session name and is not migrated.
 
 No database, background registry, or additional resident service is introduced.
@@ -76,9 +76,14 @@ hub session-close n2830-default+<Session-ID>
 - **SH15-01 — Identity contract:** mode semantics, high-entropy ID, runtime
   naming, CLI reference format, strict resume and compatibility boundaries.
 - **SH15-02 — Gateway identity:** parse username during authentication, bind
-  identity to the frontend SSH transport, display the assigned ID on CREATE.
+  identity once to the frontend SSH transport (repeated callbacks cannot mint a
+  new ID or switch usernames), display the assigned ID on CREATE. The automated
+  test suite also performs a real local AsyncSSH public-key handshake with
+  usernames containing `+`.
 - **SH15-03 — Runtime mapping:** route Shell through the configured Session
-  policy while selecting the mapped dynamic runtime.
+  policy while selecting the mapped dynamic runtime. Multiple Shell channels
+  on one frontend transport reuse its one runtime identity; new transports
+  receive independent identities.
 - **SH15-04 — Lifecycle and transcripts:** list, status, archive, detach, close
   and log status resolve dynamic references to the same runtime.
 - **SH15-05 — Automated regression:** independent runtimes, same-transport

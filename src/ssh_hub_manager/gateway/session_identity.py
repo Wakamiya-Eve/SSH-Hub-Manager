@@ -15,7 +15,7 @@ from ..models import HubConfig
 
 SessionMode = Literal["create", "resume", "shared"]
 SESSION_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
-_RUNTIME_NAME_PATTERN = re.compile(r"^g-([0-9a-f]{12})-([0-9a-f]{32})$")
+_RUNTIME_NAME_PATTERN = re.compile(r"^g-([0-9a-f]{24})-([0-9a-f]{32})$")
 
 
 class SessionIdentityError(ValueError):
@@ -30,7 +30,7 @@ class SessionIdentity:
 
 
 def _runtime_prefix(configured_session: str) -> str:
-    digest = hashlib.sha256(configured_session.encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha256(configured_session.encode("utf-8")).hexdigest()[:24]
     return f"g-{digest}-"
 
 

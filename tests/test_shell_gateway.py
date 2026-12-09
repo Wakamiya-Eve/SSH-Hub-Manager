@@ -24,6 +24,14 @@ class FakeCoordinator:
         self.backend.ensure_session(name, launch, log=log_spec)
         return self.backend.attach(name)
 
+    def attach_existing_session(self, name):
+        from ssh_hub_manager.backends.base import BackendError
+        if name not in self.backend.sessions:
+            raise BackendError(
+                f"persistent session does not exist; refusing to create a replacement: {name}"
+            )
+        return self.backend.attach(name)
+
 
 class FakeBackend:
     def __init__(self):
@@ -40,13 +48,6 @@ class FakeBackend:
     def attach(self, name):
         self.attachments.append(name)
         return 0
-
-    def attach_existing_session(self, name):
-        if name not in self.backend.sessions:
-            from ssh_hub_manager.backends.base import BackendError
-            raise BackendError(f"persistent session does not exist: {name}")
-        return self.backend.attach(name)
-
 
 def _listener_config(configured):
     path, _, _, _ = configured
@@ -83,6 +84,77 @@ def test_distinct_profiles_are_independent(configured):
     assert backend.sessions["work"][-1] == build_profile_command(profile)
 
 
+def _session_env(configured_name, session_id, mode):
+    from ssh_hub_manager.gateway.session_identity import runtime_name_for_session_id
+    return {
+        "SSH_TTY": "/dev/pts/1",
+        "SSH_HUB_SESSION_MODE": mode,
+        "SSH_HUB_SESSION_ID": session_id,
+        "SSH_HUB_RUNTIME_SESSION": runtime_name_for_session_id(
+            configured_name, session_id
+        ),
+    }
+
+
+def test_create_uses_dynamic_runtime_and_reuses_same_transport_identity(configured):
+    _, config, _, _ = configured
+    backend = FakeBackend()
+    session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
+    env = _session_env("test-default", session_id, "create")
+
+    # Multiple Shell channels on one SSH transport carry the same identity.
+    assert dispatch_shell(
+        config, "test-default", environ=env, is_terminal=True,
+        backend_factory=lambda *_: backend,
+    ) == 0
+    assert dispatch_shell(
+        config, "test-default", environ=env, is_terminal=True,
+        backend_factory=lambda *_: backend,
+    ) == 0
+
+    runtime_name = env["SSH_HUB_RUNTIME_SESSION"]
+    assert list(backend.sessions) == [runtime_name]
+    assert backend.attachments == [runtime_name, runtime_name]
+    assert backend.sessions[runtime_name][-1] == "tester@192.0.2.10"
+
+
+def test_distinct_create_identities_create_independent_runtimes(configured):
+    _, config, _, _ = configured
+    backend = FakeBackend()
+    ids = [
+        "a83f29d17c4e6b908a2d51f3e7c60942",
+        "c194e72b63a18f0d9e572ac4016b8357",
+    ]
+    for session_id in ids:
+        assert dispatch_shell(
+            config, "test-default",
+            environ=_session_env("test-default", session_id, "create"),
+            is_terminal=True,
+            backend_factory=lambda *_: backend,
+        ) == 0
+
+    assert len(backend.sessions) == 2
+    assert len(set(backend.sessions)) == 2
+    assert backend.attachments == list(backend.sessions)
+
+
+def test_resume_existing_runtime_attaches_without_relaunch(configured):
+    _, config, _, _ = configured
+    backend = FakeBackend()
+    env = _session_env(
+        "test-default", "a83f29d17c4e6b908a2d51f3e7c60942", "resume"
+    )
+    runtime_name = env["SSH_HUB_RUNTIME_SESSION"]
+    backend.sessions[runtime_name] = ["already-running-shell"]
+
+    assert dispatch_shell(
+        config, "test-default", environ=env, is_terminal=True,
+        backend_factory=lambda *_: backend,
+    ) == 0
+    assert backend.sessions[runtime_name] == ["already-running-shell"]
+    assert backend.attachments == [runtime_name]
+
+
 def test_resume_requires_existing_runtime_and_does_not_create(configured):
     _, config, _, _ = configured
     backend = FakeBackend()
@@ -96,7 +168,8 @@ def test_resume_requires_existing_runtime_and_does_not_create(configured):
         ),
     }
     from ssh_hub_manager.gateway.shell import dispatch_shell
-    with pytest.raises(Exception, match="does not exist"):
+    from ssh_hub_manager.backends.base import BackendError
+    with pytest.raises(BackendError, match="does not exist"):
         dispatch_shell(
             config, "test-default", environ=env, is_terminal=True,
             backend_factory=lambda *_: backend,

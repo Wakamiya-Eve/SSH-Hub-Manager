@@ -304,6 +304,15 @@ class GatewaySSHServer(asyncssh.SSHServer):
             self._target_connection = None
 
     def begin_auth(self, username: str) -> bool:
+        # AsyncSSH creates one server object per frontend SSH transport.
+        # Keep the first username/identity bound to that transport, including
+        # across repeated authentication callbacks. Never let a later auth
+        # attempt switch an already selected persistent runtime.
+        if self._username is not None:
+            if username != self._username:
+                self.session_identity = None
+            return True
+
         self._username = username
         try:
             self.session_identity = parse_gateway_username(

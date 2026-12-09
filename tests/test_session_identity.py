@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import replace
 import pytest
 
-from ssh_hub_manager.config import load_config
 from ssh_hub_manager.gateway.session_identity import (
     SessionIdentityError,
     describe_runtime_name,
@@ -61,7 +59,9 @@ def test_runtime_names_are_scoped_by_configured_session():
     assert runtime_name_for_session_id("alpha", session_id) != (
         runtime_name_for_session_id("beta", session_id)
     )
-    assert len(runtime_name_for_session_id("x" * 64, session_id)) <= 64
+    runtime_name = runtime_name_for_session_id("x" * 64, session_id)
+    assert len(runtime_name) <= 64
+    assert runtime_name.startswith("g-" + __import__("hashlib").sha256(b"x" * 64).hexdigest()[:24] + "-")
 
 
 def test_cli_reference_round_trip(configured):
