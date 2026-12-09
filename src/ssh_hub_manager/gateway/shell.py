@@ -38,6 +38,7 @@ def open_session(
     *,
     runtime_name: str | None = None,
     session_mode: str = "shared",
+    session_id: str | None = None,
     backend_factory=create_backend,
     environ: Mapping[str, str] | None = None,
 ) -> int:
@@ -94,9 +95,24 @@ def open_session(
     log = LogSpec(config.hub.log_dir, config.log_settings) if session.logging else None
     if session_mode == "resume":
         return backend.coordinator.attach_existing_session(runtime_name)
-    # CREATE reuses its own transport identity for additional shell channels;
-    # SHARED preserves the legacy configured runtime.
-    return backend.coordinator.open_session(runtime_name, launch, log_spec=log)
+
+    announce = None
+    if session_mode == "create" and session_id is not None:
+        def announce() -> None:
+            print(
+                f"\r\n[SSH Hub] Assigned Session ID: {session_id}\r\n"
+                f"[SSH Hub] Save this SSH username in this MobaXterm profile "
+                f"to reconnect: {os.environ.get('SSH_HUB_ALLOWED_USER', 'ssh-hub')}+{session_id}\r\n",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    # CREATE reuses its transport identity for additional shell channels;
+    # SHARED preserves the legacy configured runtime. The identity banner is
+    # emitted only after the Runtime and SH14 restore source are ready.
+    return backend.coordinator.open_session(
+        runtime_name, launch, log_spec=log, on_ready=announce
+    )
 
 
 def dispatch_shell(config: HubConfig, name: str, *,
@@ -137,6 +153,7 @@ def dispatch_shell(config: HubConfig, name: str, *,
         name,
         runtime_name=runtime_name,
         session_mode=mode,
+        session_id=session_id,
         backend_factory=backend_factory,
         environ=env,
     )

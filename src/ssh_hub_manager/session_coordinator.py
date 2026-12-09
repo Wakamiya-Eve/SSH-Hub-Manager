@@ -85,8 +85,14 @@ class SessionCoordinator:
         launch: Callable[[], Sequence[str]],
         *,
         log_spec: LogSpec | None = None,
+        on_ready: Callable[[], None] | None = None,
     ) -> int:
         self.ensure_session(name, launch, log_spec=log_spec)
+        # A caller may announce a newly assigned identity only after the
+        # runtime and its restore source are ready, but before interactive
+        # attach blocks this process.
+        if on_ready is not None:
+            on_ready()
         # The selected adapter owns per-client restoration. The callback
         # performs exactly one runtime attach; RAW_REPLAY may suppress its
         # stdout while the observer stream supplies the ordered display bytes.

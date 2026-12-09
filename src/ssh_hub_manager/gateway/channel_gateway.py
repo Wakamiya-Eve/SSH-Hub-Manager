@@ -750,6 +750,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         # Exec continue to use the configured target without a runtime PTY.
         if self.kind == "shell" and self.gateway.session_identity is not None:
             identity = self.gateway.session_identity
+            env["SSH_HUB_ALLOWED_USER"] = self.gateway.allowed_user
             env["SSH_HUB_SESSION_MODE"] = identity.mode
             env["SSH_HUB_RUNTIME_SESSION"] = identity.runtime_name
             if identity.session_id is not None:
@@ -862,18 +863,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
             self.channel.exit(1)
             return
 
-        if self.kind == "shell":
-            identity = self.gateway.session_identity
-            if identity is not None and identity.mode == "create" and identity.session_id:
-                reconnect_user = f"{self.gateway.allowed_user}+{identity.session_id}"
-                banner = (
-                    f"\r\n[SSH Hub] Assigned Session ID: {identity.session_id}\r\n"
-                    f"[SSH Hub] Save this SSH username in this MobaXterm profile "
-                    f"to reconnect: {reconnect_user}\r\n"
-                )
-                self.channel.write_stderr(banner.encode("utf-8"))
-
-        argv = [
+remove pre-create banner        argv = [
             sys.executable,
             "-m",
             "ssh_hub_manager",

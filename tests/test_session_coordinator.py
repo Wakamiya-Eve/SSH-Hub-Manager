@@ -235,6 +235,26 @@ def test_coordinator_runs_backend_restore_gate_prepare_and_attach_in_order():
     assert runtime.attach_stdout == [-3]
 
 
+def test_coordinator_on_ready_runs_after_restore_prepare_and_before_attach():
+    runtime = FakeRuntime()
+    restorer = FakeTerminalRestorer()
+    coordinator = SessionCoordinator(runtime, terminal_restorer=restorer)
+    events = []
+
+    def on_ready():
+        events.append(("ready", "lab", "lab" in runtime.sessions))
+
+    assert coordinator.open_session(
+        "lab", lambda: ["ssh", "user@host"], on_ready=on_ready
+    ) == 17
+    assert events == [("ready", "lab", True)]
+    assert restorer.events == [
+        ("gate_launch", "lab"),
+        ("prepare", "lab"),
+        ("attach", "lab"),
+    ]
+
+
 def test_attach_existing_session_prepares_restore_and_attaches_once():
     runtime = FakeRuntime()
     runtime.sessions["lab"] = ["already-running"]

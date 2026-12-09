@@ -20,8 +20,10 @@ class FakeCoordinator:
     def __init__(self, backend):
         self.backend = backend
 
-    def open_session(self, name, launch, *, log_spec=None):
+    def open_session(self, name, launch, *, log_spec=None, on_ready=None):
         self.backend.ensure_session(name, launch, log=log_spec)
+        if on_ready is not None:
+            on_ready()
         return self.backend.attach(name)
 
     def attach_existing_session(self, name):
@@ -117,6 +119,23 @@ def test_create_uses_dynamic_runtime_and_reuses_same_transport_identity(configur
     assert list(backend.sessions) == [runtime_name]
     assert backend.attachments == [runtime_name, runtime_name]
     assert backend.sessions[runtime_name][-1] == "tester@192.0.2.10"
+
+
+def test_create_announces_id_only_after_runtime_is_ready(configured, capsys):
+    _, config, _, _ = configured
+    backend = FakeBackend()
+    session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
+    env = _session_env("test-default", session_id, "create")
+
+    assert dispatch_shell(
+        config, "test-default", environ=env, is_terminal=True,
+        backend_factory=lambda *_: backend,
+    ) == 0
+
+    _, stderr = capsys.readouterr()
+    assert session_id in stderr
+    assert f"ssh-hub+{session_id}" in stderr
+    assert env["SSH_HUB_RUNTIME_SESSION"] in backend.sessions
 
 
 def test_distinct_create_identities_create_independent_runtimes(configured):
