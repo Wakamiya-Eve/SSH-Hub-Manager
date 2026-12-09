@@ -69,27 +69,40 @@ class DtachReplayBuffer:
         self.poll_interval = poll_interval
 
     def start(self, name: str) -> str:
-        """Start a buffer-only observer unless the shared tap is already active."""
+        """Start one observer per Runtime, safely across concurrent SSH channels."""
         validate_session_name(name)
-        if self.runtime.health(name) is None:
-            raise BackendError(f"dtach session is not running: {name}")
+        with self.output_tap.startup_lock(name):
+            if self.runtime.health(name) is None:
+                raise BackendError(f"dtach session is not running: {name}")
 
-        active = self.output_tap.active_id(name)
-        if active is None:
-            active = f"replay-{uuid.uuid4().hex}"
-            self.output_tap.attach_replay(name, active, max_bytes=self.max_bytes)
+            started_id = None
+            active = self.output_tap.active_id(name)
+            if active is None:
+                started_id = f"replay-{uuid.uuid4().hex}"
+                self.output_tap.attach_replay(
+                    name, started_id, max_bytes=self.max_bytes
+                )
 
-        try:
-            self._wait_ready(name)
-        except Exception:
-            current = self.output_tap.active_id(name)
-            if current is not None and current.startswith("replay-"):
-                try:
-                    self.output_tap.detach(name, current)
-                except BackendError:
-                    pass
-            raise
-        return active
+            try:
+                self._wait_ready(name)
+            except Exception:
+                current = self.output_tap.active_id(name)
+                if started_id is not None and current == started_id:
+                    try:
+                        self.output_tap.detach(name, started_id)
+                    except BackendError:
+                        pass
+                raise
+
+            # Return the identity actually holding the worker lock. This also
+            # avoids returning a speculative ID when another observer won a
+            # startup race.
+            active = self.output_tap.active_id(name)
+            if active is None:
+                raise BackendError(
+                    f"dtach replay observer stopped during startup: {name}"
+                )
+            return active
 
     def _request(self, name: str, request: bytes) -> bytes:
         path = replay_socket_path(self.runtime, name)

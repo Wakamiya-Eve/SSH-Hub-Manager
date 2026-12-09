@@ -1,6 +1,6 @@
 # SH-15 — Identity-based independent persistent terminals
 
-Status: SH15-01 through SH15-04 implementation committed; automated execution and live acceptance pending.
+Status: SH15-01 through SH15-07 implementation and automated regression coverage committed; Armbian regression and SH15-08 MobaXterm acceptance pending.
 
 ## Goal
 
@@ -98,14 +98,15 @@ The CLI accepts either a configured name (legacy shared runtime) or
 - **SH15-04 — Strict resume:** verify that an absent or dead Runtime is
   rejected without creating a replacement; verify that an existing Runtime is
   restored and attached exactly once.
-- **SH15-05 — Transcript / Replay isolation:** verify independent Recorder,
-  RAW/TXT files, current-view buffers and observer control sockets.
+- **SH15-05 — Transcript / Replay isolation:** per-Runtime Recorder,
+  RAW/TXT files, current-view buffers and observer control sockets; concurrent
+  observer startup is serialized by a private per-Runtime lock.
 - **SH15-06 — CLI lifecycle management:** list, status, archive, log status,
   detach and close accept dynamic Session references without affecting peers.
-- **SH15-07 — Automated regression:** concurrent independent runtimes,
-  same-transport multiple channels, strict resume, shared compatibility,
-  logging/Replay isolation, SFTP/Exec non-regression, and invalid username
-  rejection.
+- **SH15-07 — Automated regression:** concurrent same-identity channels and
+  independent runtimes, startup-failure isolation, strict resume, shared
+  compatibility, logging/Replay isolation, SFTP/Exec/Agent/forwarding
+  non-regression, and invalid username rejection.
 - **SH15-08 — MobaXterm acceptance:** create two profiles, save each assigned
   username, verify independent cwd/process/environment, disconnect and resume
   each, test gateway restart persistence, and verify explicit shared mode.

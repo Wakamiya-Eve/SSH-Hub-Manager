@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -104,6 +105,34 @@ class DtachPTYOutputTap:
         self.runtime = runtime
         BoundedReplayBuffer(replay_buffer_bytes)
         self.replay_buffer_bytes = replay_buffer_bytes
+
+    @contextmanager
+    def startup_lock(self, name: str):
+        """Serialize observer startup for one Runtime across gateway processes."""
+        validate_session_name(name)
+        path = self.runtime.taps_dir / f"{name}.start.lock"
+        try:
+            fd = os.open(
+                path,
+                os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+            )
+        except OSError as exc:
+            raise BackendError(f"cannot open dtach output tap startup lock: {exc}") from exc
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+            ):
+                raise BackendError(
+                    "dtach output tap startup lock must be a private regular file"
+                )
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)
 
     def attach(self, name: str, tap_id: str, command: Sequence[str]) -> None:
         argv = list(command)
