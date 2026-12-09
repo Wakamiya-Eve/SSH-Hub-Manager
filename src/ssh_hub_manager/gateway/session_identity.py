@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import re
-import uuid
+import secrets
 from typing import Literal
 
 from ..models import HubConfig
@@ -60,7 +60,8 @@ def parse_gateway_username(
 ) -> SessionIdentity:
     """Resolve the frontend SSH username into CREATE, RESUME, or SHARED."""
     if username == allowed_user:
-        session_id = uuid.uuid4().hex
+        # 16 cryptographically random bytes = 128 bits of Session ID entropy.
+        session_id = secrets.token_hex(16)
         return SessionIdentity(
             "create",
             session_id,
