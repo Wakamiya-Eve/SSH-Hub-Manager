@@ -105,9 +105,9 @@ def open_session(
         def announce() -> None:
             try:
                 print(
-                    f"\r\n[SSH Hub] Assigned Session ID: {session_id}\r\n"
+                    f"[SSH Hub] Assigned Session ID: {session_id}\n"
                     f"[SSH Hub] Save this SSH username in this MobaXterm profile "
-                    f"to reconnect: {allowed_user}+{session_id}\r\n",
+                    f"to reconnect: {allowed_user}+{session_id}",
                     file=sys.stderr,
                     flush=True,
                 )
