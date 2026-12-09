@@ -112,3 +112,14 @@ def test_runtime_namespace_collision_is_rejected(configured, monkeypatch):
     monkeypatch.setattr(session_identity, "_runtime_prefix", lambda _name: "g-collision-")
     with pytest.raises(SessionIdentityError, match="namespace collision"):
         validate_runtime_namespaces(config)
+
+def test_configured_session_cannot_use_reserved_dynamic_runtime_name(configured):
+    _, config, _, _ = configured
+    base = config.sessions["test-default"]
+    reserved_name = "g-0123456789-a83f29d17c4e6b908a2d51f3e7c60942"
+    config = replace(
+        config,
+        sessions={reserved_name: replace(base, name=reserved_name)},
+    )
+    with pytest.raises(SessionIdentityError, match="reserved for dynamic Runtime"):
+        validate_runtime_namespaces(config)

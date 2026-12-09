@@ -66,12 +66,12 @@ The CLI accepts either a configured name (legacy shared runtime) or
 `<configured-name>+<Session ID>` for dynamic instances:
 
 ```bash
-hub session-list
-hub session-status n2830-default+<Session-ID>
-hub session-log-status n2830-default+<Session-ID>
-hub session-archive n2830-default+<Session-ID> --no-clear
-hub session-detach n2830-default+<Session-ID>
-hub session-close n2830-default+<Session-ID>
+.venv/bin/ssh-hub session-list
+.venv/bin/ssh-hub session-status n2830-default+<Session-ID>
+.venv/bin/ssh-hub session-log-status n2830-default+<Session-ID>
+.venv/bin/ssh-hub session-archive n2830-default+<Session-ID> --no-clear
+.venv/bin/ssh-hub session-detach n2830-default+<Session-ID>
+.venv/bin/ssh-hub session-close n2830-default+<Session-ID>
 ```
 
 ## Milestones

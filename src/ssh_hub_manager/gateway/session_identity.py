@@ -45,6 +45,10 @@ def validate_runtime_namespaces(config: HubConfig) -> None:
     """Reject truncated namespace-hash collisions within one Hub configuration."""
     owners: dict[str, str] = {}
     for configured_session in config.sessions:
+        if _RUNTIME_NAME_PATTERN.fullmatch(configured_session):
+            raise SessionIdentityError(
+                f"configured Session name is reserved for dynamic Runtime names: {configured_session!r}"
+            )
         prefix = _runtime_prefix(configured_session)
         previous = owners.get(prefix)
         if previous is not None and previous != configured_session:
