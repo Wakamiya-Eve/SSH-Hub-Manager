@@ -279,11 +279,9 @@ class GatewaySSHServer(asyncssh.SSHServer):
         self.xauth_path = xauth_path
         self.connection: Any = None
         self._username: str | None = None
-        # Direct construction defaults to the legacy shared session. Real SSH
-        # transports replace this during begin_auth() before channel requests.
-        self.session_identity: SessionIdentity | None = SessionIdentity(
-            "shared", None, session_name
-        )
+        # Fail closed until begin_auth() binds a validated identity to this
+        # frontend SSH transport.
+        self.session_identity: SessionIdentity | None = None
         self._target_connection: Any = None
         self._target_monitor_task: asyncio.Task | None = None
         self._connect_lock = asyncio.Lock()

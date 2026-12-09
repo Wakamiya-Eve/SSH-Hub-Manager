@@ -412,6 +412,7 @@ def test_shell_child_environment_receives_transport_identity_only_for_shell(
 def test_session_request_dispatch_accepts_only_shell_exec_and_sftp(configured, tmp_path):
     _, config, _, _ = configured
     server = gateway.GatewaySSHServer(config, "test-default", "hubuser", tmp_path / "Xauthority")
+    server.begin_auth("hubuser+shared")
 
     session = server.session_requested()
     assert isinstance(session, gateway.GatewaySSHSession)
@@ -672,6 +673,7 @@ def test_session_channel_forced_command_key_is_rejected(configured, tmp_path):
     server = gateway.GatewaySSHServer(
         config, "test-default", "hubuser", tmp_path / "Xauthority"
     )
+    server.begin_auth("hubuser+shared")
     server.connection = FakeConnection(options={"command": "/bin/false"})
     assert server.session_requested() is False
 
@@ -700,6 +702,7 @@ def test_restrict_authorized_key_disables_pty_forwarding_agent_and_x11(
     server = gateway.GatewaySSHServer(
         config, "test-default", "hubuser", tmp_path / "Xauthority"
     )
+    server.begin_auth("hubuser+shared")
     server.connection = FakeConnection(options={"restrict": True})
 
     async def run():
