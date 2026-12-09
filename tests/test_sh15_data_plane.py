@@ -8,6 +8,8 @@ import pytest
 from ssh_hub_manager import credentials
 from ssh_hub_manager.config import load_config
 from ssh_hub_manager.gateway import channel_gateway
+from ssh_hub_manager.gateway import exec as exec_gateway
+from ssh_hub_manager.gateway import sftp as sftp_gateway
 from ssh_hub_manager.gateway.exec import relay_exec
 from ssh_hub_manager.gateway.sftp import relay_sftp
 
@@ -35,10 +37,22 @@ def _dynamic_environment(session_id):
     }
 
 
-def test_sftp_and_exec_ignore_persistent_shell_runtime_identity(configured):
+def test_sftp_and_exec_ignore_persistent_shell_runtime_identity(configured, monkeypatch):
     _, config, key, _ = configured
     session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
     environ = _dynamic_environment(session_id)
+    agent_scopes = []
+
+    def select_sftp_agent(config_arg, name, current_socket):
+        agent_scopes.append(("sftp", name, current_socket))
+        return None
+
+    def select_exec_agent(config_arg, name, current_socket):
+        agent_scopes.append(("exec", name, current_socket))
+        return None
+
+    monkeypatch.setattr(sftp_gateway, "select_agent", select_sftp_agent)
+    monkeypatch.setattr(exec_gateway, "select_agent", select_exec_agent)
 
     sftp_calls = []
     with pytest.raises(ProcessReplaced):
@@ -67,6 +81,10 @@ def test_sftp_and_exec_ignore_persistent_shell_runtime_identity(configured):
     assert exec_argv[-2:] == ["tester@192.0.2.10", command]
     assert exec_argv[exec_argv.index("-i") + 1] == str(key)
     assert environ["SSH_HUB_RUNTIME_SESSION"] not in exec_argv
+    assert agent_scopes == [
+        ("sftp", "test-default", None),
+        ("exec", "test-default", None),
+    ]
 
 
 def test_dynamic_shell_identity_does_not_change_forwarding_target_or_agent_scope(
