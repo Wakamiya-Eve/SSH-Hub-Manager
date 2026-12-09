@@ -41,6 +41,12 @@ class FakeBackend:
         self.attachments.append(name)
         return 0
 
+    def attach_existing_session(self, name):
+        if name not in self.backend.sessions:
+            from ssh_hub_manager.backends.base import BackendError
+            raise BackendError(f"persistent session does not exist: {name}")
+        return self.backend.attach(name)
+
 
 def _listener_config(configured):
     path, _, _, _ = configured
