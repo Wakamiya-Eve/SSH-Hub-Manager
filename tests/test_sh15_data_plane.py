@@ -5,11 +5,11 @@ from pathlib import Path
 
 import pytest
 
+from ssh_hub_manager import credentials
+from ssh_hub_manager.config import load_config
 from ssh_hub_manager.gateway import channel_gateway
 from ssh_hub_manager.gateway.exec import relay_exec
 from ssh_hub_manager.gateway.sftp import relay_sftp
-from ssh_hub_manager.transport import SSHTransportError
-
 
 class ProcessReplaced(Exception):
     pass
@@ -72,7 +72,26 @@ def test_sftp_and_exec_ignore_persistent_shell_runtime_identity(configured):
 def test_dynamic_shell_identity_does_not_change_forwarding_target_or_agent_scope(
     configured, monkeypatch, tmp_path
 ):
-    _, config, _, _ = configured
+    path, _, key, _ = configured
+    public_key = path.parent / "id_ed25519.pub"
+    public_key.write_text("ssh-ed25519 AAAATEST hub-agent\\n")
+    public_key.chmod(0o644)
+    raw = path.read_text(encoding="utf-8")
+    raw = raw.replace(
+        '[credentials.providers.hub_local]\\ntype = "hub_local"',
+        '[credentials.providers.forwarded]\\ntype = "forwarded_agent"',
+    )
+    raw = raw.replace(
+        'credential_provider = "hub_local"',
+        'credential_provider = "forwarded"',
+    )
+    raw = raw.replace(
+        f'identity_file = "{key}"',
+        f'identity_file = "{public_key}"',
+    )
+    path.write_text(raw, encoding="utf-8")
+    config = load_config(path)
+
     session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
     server = channel_gateway.GatewaySSHServer(
         config, "test-default", "hubuser", tmp_path / "Xauthority"
@@ -105,18 +124,23 @@ def test_dynamic_shell_identity_does_not_change_forwarding_target_or_agent_scope
 
     target = TargetConnection()
     options_seen = []
+    agent_path = "/tmp/frontend-agent-for-this-transport.sock"
 
-    def build_options(config_arg, name, *, frontend_agent_socket=None):
-        options_seen.append((config_arg, name, frontend_agent_socket))
-        return {"host": "target.example"}
+    def select_agent(config_arg, name, current_socket):
+        options_seen.append((config_arg, name, current_socket))
+        return current_socket
+
+    monkeypatch.setattr(channel_gateway, "select_agent", select_agent)
+    monkeypatch.setattr(
+        credentials, "validate_agent_socket", lambda value: Path(value)
+    )
 
     async def connect(**kwargs):
-        assert kwargs == {"host": "target.example"}
+        assert kwargs["host"] == "192.0.2.10"
+        assert kwargs["agent_path"] == agent_path
+        assert kwargs["client_keys"] == []
         return target
 
-    monkeypatch.setattr(
-        channel_gateway, "build_target_connection_options", build_options
-    )
     monkeypatch.setattr(channel_gateway.asyncssh, "connect", connect)
 
     async def run():
@@ -125,7 +149,7 @@ def test_dynamic_shell_identity_does_not_change_forwarding_target_or_agent_scope
         assert options_seen == [(
             config,
             "test-default",
-            "/tmp/frontend-agent-for-this-transport.sock",
+            agent_path,
         )]
         # The forwarding transport remains scoped to the configured Session,
         # never to the dynamic persistent-shell Runtime name.
