@@ -4,6 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable, Sequence
 
+from .backends.base import (
+    DirectTerminalAttachRestorer,
+    TerminalAttachRestorer,
+    TerminalRestoreMode,
+)
+
 if TYPE_CHECKING:
     from .backends.base import PTYOutputTap, SessionHistory, SessionRuntime
 from .session_log import LogError, LogSpec
@@ -20,11 +26,15 @@ class SessionCoordinator:
         transcripts: TranscriptService | None = None,
         *,
         history: SessionHistory | None = None,
+        terminal_restorer: TerminalAttachRestorer | None = None,
     ):
         self.runtime = runtime
         self.output_tap = output_tap
         self.transcripts = transcripts or TranscriptService()
         self.history = history
+        self.terminal_restorer = terminal_restorer or DirectTerminalAttachRestorer(
+            TerminalRestoreMode.UNSUPPORTED
+        )
 
     def ensure_session(
         self,
@@ -39,7 +49,7 @@ class SessionCoordinator:
             nonlocal recording
             argv = list(launch())
             if log_spec is None:
-                return argv
+                return list(self.terminal_restorer.gate_launch(name, argv))
             recording = self.transcripts.prepare(name, log_spec)
             return self.transcripts.gate_command(recording, argv)
 
@@ -48,11 +58,19 @@ class SessionCoordinator:
                 if self.output_tap is None:
                     raise LogError("runtime has no PTY output tap for transcript logging")
                 self.transcripts.start(recording, self.output_tap, self.runtime)
+            # For dtach this starts or reuses the shared observer and waits for
+            # its replay control socket before the initial launch gate opens.
+            self.terminal_restorer.prepare(name)
 
         try:
-            return self.runtime.ensure_session(
+            created = self.runtime.ensure_session(
                 name, build_launch, on_created=after_create,
             )
+            if not created:
+                # Existing sessions do not run the post-create hook. Start
+                # buffer-only observation on first attach when no logger exists.
+                self.terminal_restorer.prepare(name)
+            return created
         except Exception as exc:
             if recording is not None:
                 self.transcripts.mark_failed(
@@ -68,8 +86,13 @@ class SessionCoordinator:
         log_spec: LogSpec | None = None,
     ) -> int:
         self.ensure_session(name, launch, log_spec=log_spec)
-        # Attach only after ensure + recorder readiness have completed.
-        return self.runtime.attach(name)
+        # The selected adapter owns per-client restoration. The callback
+        # performs exactly one runtime attach; RAW_REPLAY may suppress its
+        # stdout while the observer stream supplies the ordered display bytes.
+        return self.terminal_restorer.attach(
+            name,
+            lambda stdout: self.runtime.attach(name, stdout=stdout),
+        )
 
     def archive(
         self,

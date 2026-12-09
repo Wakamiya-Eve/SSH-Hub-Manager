@@ -15,7 +15,12 @@ from typing import Callable, Sequence
 from ..session_coordinator import SessionCoordinator
 from ..session_log import LogError, LogSpec
 from ..transcript_service import TranscriptService
-from .base import BackendError, SessionState
+from .base import (
+    BackendError,
+    DirectTerminalAttachRestorer,
+    SessionState,
+    TerminalRestoreMode,
+)
 from .tmux_output import TmuxPTYOutputTap
 from .tmux_runtime import TmuxSessionRuntime
 
@@ -40,12 +45,14 @@ class TmuxBackend:
         }
         self.runtime = TmuxSessionRuntime(state_dir, command, **runtime_kwargs)
         self.output_tap = TmuxPTYOutputTap(self.runtime)
+        self.terminal_restorer = DirectTerminalAttachRestorer(TerminalRestoreMode.NATIVE)
         self.transcripts = TranscriptService(ready_timeout=logger_ready_timeout)
         self.coordinator = SessionCoordinator(
             self.runtime,
             self.output_tap,
             self.transcripts,
             history=self.output_tap,
+            terminal_restorer=self.terminal_restorer,
         )
 
     @property
@@ -98,7 +105,10 @@ class TmuxBackend:
             raise BackendError(str(exc)) from exc
 
     def attach(self, name: str) -> int:
-        return self.runtime.attach(name)
+        return self.terminal_restorer.attach(
+            name,
+            lambda stdout: self.runtime.attach(name, stdout=stdout),
+        )
 
     def detach(self, name: str) -> None:
         self.runtime.detach(name)

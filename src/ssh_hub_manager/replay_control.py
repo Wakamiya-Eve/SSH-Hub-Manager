@@ -18,7 +18,7 @@ from .replay_buffer import (
     REPLAY_REQUEST_SNAPSHOT,
 )
 
-MAX_REPLAY_STREAM_PENDING_BYTES = MAX_REPLAY_BUFFER_BYTES + 64 * 1024
+MAX_REPLAY_STREAM_PENDING_BYTES = 2 * MAX_REPLAY_BUFFER_BYTES + 64 * 1024
 
 
 def prepare_replay_control_socket(path: Path) -> socket.socket:
@@ -79,8 +79,10 @@ class ReplayControlHub:
         server: socket.socket,
         buffer: BoundedReplayBuffer,
         *,
-        max_pending_bytes: int = MAX_REPLAY_STREAM_PENDING_BYTES,
+        max_pending_bytes: int | None = None,
     ):
+        if max_pending_bytes is None:
+            max_pending_bytes = 2 * buffer.max_bytes + 64 * 1024
         if max_pending_bytes < buffer.max_bytes + 8:
             raise ValueError("live replay pending limit must hold one full snapshot")
         self.server = server

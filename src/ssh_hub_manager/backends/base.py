@@ -47,6 +47,14 @@ class TerminalAttachRestorer(Protocol):
 
     mode: TerminalRestoreMode
 
+    def prepare(self, name: str) -> None:
+        """Ensure any backend-specific restore source is ready for this session."""
+        ...
+
+    def gate_launch(self, name: str, launch: Sequence[str]) -> Sequence[str]:
+        """Wrap a new session's launch until its restore source is ready."""
+        ...
+
     def attach(self, name: str, live_attach: Callable[[int | None], int]) -> int:
         """Restore this client's view, then perform the normal runtime attach."""
         ...
@@ -64,7 +72,15 @@ class DirectTerminalAttachRestorer:
         if self.mode is TerminalRestoreMode.RAW_REPLAY:
             raise ValueError("RAW_REPLAY requires a replay-capable adapter")
 
-    def attach(self, name: str, live_attach: Callable[[], int]) -> int:
+    def prepare(self, name: str) -> None:
+        """Direct attach strategies require no observer or restore preparation."""
+        return None
+
+    def gate_launch(self, name: str, launch: Sequence[str]) -> Sequence[str]:
+        """Direct attach strategies do not gate the initial command."""
+        return list(launch)
+
+    def attach(self, name: str, live_attach: Callable[[int | None], int]) -> int:
         """Delegate once; native restoration remains owned by the runtime."""
         return live_attach(None)
 
@@ -81,7 +97,7 @@ class SessionRuntime(Protocol):
     ) -> bool:
         """Create once; run on_created under the lock and roll back if it raises."""
         ...
-    def attach(self, name: str) -> int: ...
+    def attach(self, name: str, *, stdout: int | None = None) -> int: ...
     def detach(self, name: str) -> None: ...
     def list_sessions(self) -> tuple[SessionState, ...]: ...
     def terminate(self, name: str) -> None: ...

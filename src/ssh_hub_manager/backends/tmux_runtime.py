@@ -173,7 +173,7 @@ class TmuxSessionRuntime:
             raise BackendError("cannot identify session pane")
         return pane
 
-    def attach(self, name: str) -> int:
+    def attach(self, name: str, *, stdout: int | None = None) -> int:
         validate_session_name(name)
         policy = self._control(["show-options", "-gqv", "@ssh-hub-policy"])
         if (policy or "").strip() != "v1":
@@ -181,7 +181,7 @@ class TmuxSessionRuntime:
         try:
             # Inherit the sshd-provided PTY. No timeout: interactive operation.
             return self._run([*self.prefix, "attach-session", "-t", "=" + name],
-                             env=self._env(), check=False).returncode
+                             env=self._env(), stdout=stdout, check=False).returncode
         except OSError as exc:
             raise BackendError(f"tmux attach failed: {exc}") from exc
 

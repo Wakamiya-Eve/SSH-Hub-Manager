@@ -46,6 +46,7 @@ class DtachBackend:
             self.output_tap,
             self.transcripts,
             history=None,
+            terminal_restorer=self.terminal_restorer,
         )
 
     @property
@@ -79,7 +80,11 @@ class DtachBackend:
             raise BackendError(str(exc)) from exc
 
     def attach(self, name: str) -> int:
-        return self.runtime.attach(name)
+        self.terminal_restorer.prepare(name)
+        return self.terminal_restorer.attach(
+            name,
+            lambda stdout: self.runtime.attach(name, stdout=stdout),
+        )
 
     def detach(self, name: str) -> None:
         self.runtime.detach(name)

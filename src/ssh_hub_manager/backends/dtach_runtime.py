@@ -549,7 +549,7 @@ class DtachSessionRuntime:
                 raise
             return True
 
-    def attach(self, name: str) -> int:
+    def attach(self, name: str, *, stdout: int | None = None) -> int:
         validate_session_name(name)
         if self.health(name) is None:
             raise BackendError(f"dtach session is not running: {name}")
@@ -580,7 +580,7 @@ class DtachSessionRuntime:
                     argv,
                     env=self._env(),
                     stdin=None,
-                    stdout=None,
+                    stdout=stdout,
                     stderr=None,
                     close_fds=True,
                     pass_fds=(fd,),

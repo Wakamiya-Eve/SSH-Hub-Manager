@@ -13,6 +13,7 @@ class FakeRuntime:
     def __init__(self):
         self.sessions = {}
         self.attachments = []
+        self.attach_stdout = []
 
     def lifecycle_lock(self):
         return nullcontext()
@@ -29,8 +30,9 @@ class FakeRuntime:
             raise
         return True
 
-    def attach(self, name):
+    def attach(self, name, *, stdout=None):
         self.attachments.append(name)
+        self.attach_stdout.append(stdout)
         return 17
 
     def detach(self, name):
@@ -188,3 +190,63 @@ def test_logged_session_requires_runtime_output_tap(tmp_path):
     assert "lab" not in runtime.sessions
     instance, = (spec.root / "lab").iterdir()
     assert dict(log_status(spec, "lab"))[instance.name].startswith("failed:")
+
+
+
+class FakeTerminalRestorer:
+    from ssh_hub_manager.backends.base import TerminalRestoreMode
+    mode = TerminalRestoreMode.RAW_REPLAY
+
+    def __init__(self):
+        self.events = []
+
+    def gate_launch(self, name, launch):
+        self.events.append(("gate_launch", name))
+        return ["replay-ready-gate", *launch]
+
+    def prepare(self, name):
+        self.events.append(("prepare", name))
+
+    def attach(self, name, live_attach):
+        self.events.append(("attach", name))
+        return live_attach(-3)
+
+
+def test_coordinator_runs_backend_restore_gate_prepare_and_attach_in_order():
+    runtime = FakeRuntime()
+    restorer = FakeTerminalRestorer()
+    coordinator = SessionCoordinator(runtime, terminal_restorer=restorer)
+
+    result = coordinator.open_session(
+        "lab",
+        lambda: ["ssh", "-tt", "user@host"],
+    )
+
+    assert result == 17
+    assert runtime.sessions["lab"] == [
+        "replay-ready-gate", "ssh", "-tt", "user@host"
+    ]
+    assert restorer.events == [
+        ("gate_launch", "lab"),
+        ("prepare", "lab"),
+        ("attach", "lab"),
+    ]
+    assert runtime.attachments == ["lab"]
+    assert runtime.attach_stdout == [-3]
+
+
+def test_coordinator_prepares_existing_session_before_restored_attach():
+    runtime = FakeRuntime()
+    runtime.sessions["lab"] = ["already-running"]
+    restorer = FakeTerminalRestorer()
+    coordinator = SessionCoordinator(runtime, terminal_restorer=restorer)
+
+    assert coordinator.open_session(
+        "lab",
+        lambda: pytest.fail("existing session must not rebuild launch argv"),
+    ) == 17
+    assert restorer.events == [
+        ("prepare", "lab"),
+        ("attach", "lab"),
+    ]
+    assert runtime.attachments == ["lab"]

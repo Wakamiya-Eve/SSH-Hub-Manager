@@ -20,6 +20,10 @@ def test_direct_restorer_invokes_live_attach_exactly_once(mode):
     restorer = DirectTerminalAttachRestorer(mode)
 
     assert restorer.mode is mode
+    assert restorer.gate_launch("n2830-default", ["ssh", "user@host"]) == [
+        "ssh", "user@host"
+    ]
+    assert restorer.prepare("n2830-default") is None
     assert restorer.attach("n2830-default", live_attach) == 17
     assert calls == [("attach", None)]
 

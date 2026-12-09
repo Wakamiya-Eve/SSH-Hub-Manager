@@ -414,6 +414,7 @@ class FakeSystemdForAttach:
         self.active = {}
         self.servers = {}
         self.attach_argv = None
+        self.attach_kwargs = None
 
     def __call__(self, argv, **kwargs):
         executable = os.path.basename(argv[0])
@@ -453,6 +454,7 @@ class FakeSystemdForAttach:
 
     def popen(self, argv, **kwargs):
         self.attach_argv = list(argv)
+        self.attach_kwargs = dict(kwargs)
 
         class Process:
             pid = os.getpid()
@@ -474,7 +476,14 @@ def test_dtach_attach_uses_raw_terminal_options(tmp_path):
         require_running=True,
     )
     backend.runtime.ensure_session("lab", lambda: ["/usr/bin/ssh", "user@host"])
+    # This test isolates dtach's input-only attach flags; the coordinator tests
+    # separately verify observer readiness and the RAW replay stream.
+    backend.terminal_restorer.prepare = lambda name: None
+    backend.terminal_restorer.attach = lambda name, live_attach: live_attach(subprocess.DEVNULL)
     assert backend.attach("lab") == 0
+    assert backend.terminal_restorer.mode.value == "raw_replay"
+    assert backend.coordinator.terminal_restorer is backend.terminal_restorer
+    assert fake.attach_kwargs["stdout"] == subprocess.DEVNULL
     assert fake.attach_argv[1:3] == ["-a", str(backend.runtime.socket_path("lab"))]
     assert fake.attach_argv[3:] == ["-E", "-z", "-r", "winch"]
     backend.terminate("lab")

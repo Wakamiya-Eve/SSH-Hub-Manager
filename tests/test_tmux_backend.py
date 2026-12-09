@@ -117,8 +117,12 @@ def test_backend_facade_composes_runtime_and_output_tap(backend):
     b, _ = backend
     assert isinstance(b.runtime, TmuxSessionRuntime)
     assert isinstance(b.output_tap, TmuxPTYOutputTap)
+    from ssh_hub_manager.backends.base import TerminalRestoreMode
+
     assert b.coordinator.runtime is b.runtime
     assert b.coordinator.output_tap is b.output_tap
+    assert b.coordinator.terminal_restorer is b.terminal_restorer
+    assert b.terminal_restorer.mode is TerminalRestoreMode.NATIVE
 
 
 def test_tmux_output_tap_attach_detach_and_guarded_history_clear(backend):

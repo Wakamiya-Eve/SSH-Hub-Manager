@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import select
 import socket
@@ -11,7 +12,7 @@ import sys
 import threading
 import time
 import uuid
-from typing import Callable
+from typing import Callable, Sequence
 
 from .backends.base import BackendError, TerminalRestoreMode, validate_session_name
 from .backends.dtach_runtime import DtachSessionRuntime
@@ -186,6 +187,31 @@ class DtachRawReplayRestorer:
 
     mode = TerminalRestoreMode.RAW_REPLAY
 
+    def prepare(self, name: str) -> None:
+        """Ensure the shared dtach observer and replay control socket are ready."""
+        self.replay_buffer.start(name)
+
+    def gate_launch(self, name: str, launch: Sequence[str]) -> list[str]:
+        """Hold a new downstream SSH process until the observer is ready."""
+        argv = list(launch)
+        if not argv or any(not isinstance(item, str) or "\x00" in item for item in argv):
+            raise BackendError("invalid dtach replay-gated launch argv")
+        timeout = max(15.0, self.replay_buffer.ready_timeout + 5.0)
+        return [
+            sys.executable,
+            "-m",
+            "ssh_hub_manager.terminal_replay",
+            "gate",
+            "--socket",
+            str(replay_socket_path(self.replay_buffer.runtime, name)),
+            "--max-bytes",
+            str(self.replay_buffer.max_bytes),
+            "--timeout",
+            str(timeout),
+            "--",
+            *argv,
+        ]
+
     def __init__(
         self,
         replay_buffer: DtachReplayBuffer,
@@ -238,10 +264,16 @@ class DtachRawReplayRestorer:
             if snapshot:
                 self._write(snapshot)
             attach_thread.start()
+            drain_deadline = None
 
             while True:
                 if completed.is_set():
-                    readable, _, _ = select.select([stream], [], [], 0.05)
+                    if drain_deadline is None:
+                        drain_deadline = time.monotonic() + 0.05
+                    remaining = drain_deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    readable, _, _ = select.select([stream], [], [], remaining)
                     if not readable:
                         break
                 else:
@@ -273,5 +305,62 @@ class DtachRawReplayRestorer:
             # stdout is suppressed here, so preserve that terminal side effect.
             self._write(b"\x1b[?25h")
 
+
+
+
+def _wait_for_replay_ready(path, max_bytes: int, timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    last_error: Exception | None = None
+    while time.monotonic() < deadline:
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            connection.settimeout(1.0)
+            connection.connect(str(path))
+            connection.sendall(REPLAY_REQUEST_PING)
+            header = _recv_exact(connection, 8)
+            magic, size = struct.unpack("!4sI", header)
+            if magic != REPLAY_PROTOCOL_MAGIC or size != 4:
+                raise BackendError("invalid dtach replay readiness response")
+            actual = struct.unpack("!I", _recv_exact(connection, 4))[0]
+            if actual != max_bytes:
+                raise BackendError(
+                    f"dtach replay buffer capacity mismatch: expected {max_bytes}, "
+                    f"worker has {actual}"
+                )
+            return
+        except (OSError, BackendError) as exc:
+            last_error = exc
+        finally:
+            connection.close()
+        time.sleep(0.05)
+    detail = f": {last_error}" if last_error else ""
+    raise BackendError(f"dtach replay observer readiness timeout{detail}")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser()
+    subparsers = parser.add_subparsers(dest="action", required=True)
+    gate = subparsers.add_parser("gate")
+    gate.add_argument("--socket", type=Path, required=True)
+    gate.add_argument("--max-bytes", type=int, required=True)
+    gate.add_argument("--timeout", type=float, default=15.0)
+    gate.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        print("SSH Hub: replay gate requires a launch command", file=sys.stderr)
+        return 2
+    try:
+        _wait_for_replay_ready(args.socket, args.max_bytes, args.timeout)
+        os.execvp(command[0], command)
+    except (BackendError, OSError) as exc:
+        print(f"SSH Hub replay gate: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 
 __all__ = ["DtachReplayBuffer", "DtachRawReplayRestorer"]

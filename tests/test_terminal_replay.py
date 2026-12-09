@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -439,3 +440,28 @@ def test_replay_control_drops_slow_client_instead_of_growing_unbounded_queue(tmp
         client.close()
         hub.close()
         server.close()
+
+
+
+def test_dtach_raw_replay_gate_wraps_initial_launch_without_shell_interpolation(tmp_path):
+    runtime = DtachSessionRuntime(
+        tmp_path,
+        which=lambda _: "/usr/bin/dtach",
+        run=version_run,
+    )
+    replay = DtachReplayBuffer(runtime, max_bytes=4096)
+    restorer = DtachRawReplayRestorer(replay)
+
+    command = restorer.gate_launch("lab", ["/usr/bin/ssh", "-tt", "user@host"])
+
+    assert command[:4] == [
+        sys.executable,
+        "-m",
+        "ssh_hub_manager.terminal_replay",
+        "gate",
+    ]
+    assert command[command.index("--socket") + 1] == str(
+        runtime.directory / "r-lab.sock"
+    )
+    assert command[command.index("--max-bytes") + 1] == "4096"
+    assert command[-4:] == ["--", "/usr/bin/ssh", "-tt", "user@host"]

@@ -58,10 +58,19 @@ cannot overlap or leave a gap at that boundary. Bytes already waiting in the
 observer socket are handled in the same ordered stream; the boundary is the
 observer reader's processing order, not a wall-clock timestamp.
 
-Each subscriber has a bounded pending queue. A client that cannot consume
-output fast enough is disconnected rather than allowing unbounded memory
-growth or blocking the shared PTY observer. The buffer itself remains bounded
-at 256 KiB by default and 4 MiB maximum.
+Each subscriber has a bounded pending queue capped at twice the configured
+replay-buffer capacity plus 64 KiB. A client that cannot consume output fast
+enough is disconnected rather than allowing unbounded memory growth or
+blocking the shared PTY observer. The buffer itself remains bounded at 256 KiB
+by default and 4 MiB maximum.
+
+New dtach sessions gate their first downstream SSH launch until the observer is
+ready, so their initial shell output is captured. An already-running session
+which has no observer when this version is first deployed can only begin
+capturing when its next attach prepares the observer; output emitted before
+that observer becomes ready cannot be reconstructed retroactively. After the
+observer is active, subsequent disconnect/reconnect cycles use the bounded
+buffer and ordered live handoff.
 
 The RAW restorer clears the incoming terminal before replay, matching dtach's
 normal attach behavior, and restores cursor visibility when the attach ends.
@@ -73,9 +82,19 @@ This is RAW replay, not a VT screen snapshot. It does not reconstruct cursor
 position, alternate-screen state, terminal modes, or exact visible rows.
 Full-screen applications remain outside this first implementation.
 
-SH14-00 through SH14-03 define and test the contract, bounded buffer and
-gap-free replay/live handoff. SH14-04 wires backend-selected strategies into
-SessionCoordinator.open_session and Gateway.
+SessionCoordinator injects one strategy selected by the backend facade:
+TmuxBackend supplies NATIVE, DtachBackend supplies RAW_REPLAY, and a custom
+runtime without a strategy defaults to UNSUPPORTED. open_session() calls
+ensure_session(), then delegates the one runtime attach through that strategy.
+For a new dtach session without transcript logging, gate_launch() holds the
+downstream SSH command until prepare() has started the observer. With logging
+enabled, the existing transcript gate starts the same observer/Recorder first;
+prepare() verifies and reuses it. Existing dtach sessions prepare the observer
+before attaching. The dtach runtime accepts an optional stdout target so RAW
+replay can suppress duplicate output while preserving native input handling.
+
+SH14-04 completes the coordinator integration. SH14-05 is automated regression
+coverage; SH14-06 remains real MobaXterm client acceptance.
 
 ## PTY output tap
 

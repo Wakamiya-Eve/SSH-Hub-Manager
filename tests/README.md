@@ -44,3 +44,11 @@ possible event-loop orders at the handoff boundary, exact snapshot-before-live
 byte order, multi-chunk live ordering, bounded slow-client disconnection, and
 the RAW restorer's single input-only dtach attach with its stdout suppressed.
 Buffer-only and transcript-enabled observer paths are both exercised.
+
+
+SH14-04/05 cover the backend-selected SessionCoordinator path: dtach RAW_REPLAY
+is prepared before attach (and gates a new unlogged launch), tmux remains
+NATIVE, direct/unsupported strategies preserve the original stdout path, and
+the runtime attach is invoked exactly once. These are automated regression
+tests; MobaXterm reconnect, terminal display, resize and multi-client acceptance
+remain manual SH14-06 checks.

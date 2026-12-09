@@ -220,21 +220,28 @@ separate and are never the source of terminal restoration.
   The dtach attach process remains responsible for input, terminal mode and
   resize handling; its stdout is suppressed to prevent duplicate output.
   Per-client pending queues are bounded and slow clients are disconnected.
-- **SH14-04 — Coordinator integration:** select the backend's declared
-  restoration strategy. Native backends such as tmux use their existing attach
-  exactly once; dtach uses RAW_REPLAY; unsupported backends attach directly.
-- **SH14-05 — Automated regression:** exercise tmux native attach, dtach RAW
-  replay, multi-client isolation, no duplicate output, transcript coexistence
-  and the shared SessionCoordinator path. This is test work, not another
-  production feature milestone.
-- **SH14-06 — MobaXterm live acceptance:** manually validate real SSH client
-  reconnect, restored terminal view, continued live output, resize, multiple
-  clients and disconnect. This is deployment/client acceptance; code changes
-  are only needed if a defect is found.
+- **SH14-04 — Coordinator integration (complete):** inject the backend's
+  declared restorer into SessionCoordinator. TmuxBackend supplies NATIVE;
+  DtachBackend supplies RAW_REPLAY; custom runtimes default to UNSUPPORTED.
+  open_session() ensures the session, prepares the restore source, and delegates
+  exactly one attach through the selected strategy. New unlogged dtach sessions
+  use a replay readiness launch gate; logged sessions reuse the Recorder's
+  observer/control socket. Existing dtach sessions start buffer-only observation
+  before their next attach when no observer is active. New sessions gate the
+  first downstream SSH command until the observer is ready.
+- **SH14-05 — Automated regression (implemented):** tests cover tmux native
+  attach selection, dtach RAW strategy injection, coordinator gate/prepare/
+  attach ordering, observer snapshot/live handoff, transcript coexistence,
+  bounded slow-client handling and per-client output isolation. This is test
+  work, not another production feature milestone; execute it with the full
+  pytest suite after pulling.
+- **SH14-06 — MobaXterm live acceptance (pending operator validation):** manually
+  validate a real SSH client reconnect, restored terminal view, continued live
+  output, resize, multiple clients and disconnect. No new production feature is
+  planned; only fix defects found during this acceptance.
 
-SH14-00 through SH14-03 implement and test the restore contract, bounded
-current-view buffer and atomic replay/live handoff. SH14-04 integrates the
-backend adapters. SH14-05 is automated regression testing; SH14-06 is manual
-MobaXterm acceptance. Neither stage defines additional core runtime features.
-SSH authentication, Session Identity and SessionRuntime lifecycle remain
-unchanged.
+SH14-00 through SH14-04 complete the SH14 production implementation. SH14-05
+is automated regression testing and its test code is included; SH14-06 is
+manual MobaXterm acceptance and requires the real Hub/client environment.
+Neither stage defines additional core runtime features.
+SSH authentication, Session Identity and SessionRuntime lifecycle remain unchanged.
