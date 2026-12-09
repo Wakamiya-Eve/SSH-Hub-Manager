@@ -97,11 +97,12 @@ def resolve_session_reference(
     A bare configured name remains an alias for its shared instance. Dynamic
     instances use <configured-name>+<32-hex-session-id>.
     """
-    if reference in config.sessions:
-        return reference, reference
-
     if not isinstance(reference, str) or not reference:
         raise SessionIdentityError("session reference must not be empty")
+    validate_runtime_namespaces(config)
+
+    if reference in config.sessions:
+        return reference, reference
 
     configured_name, separator, selector = reference.rpartition("+")
     if separator and configured_name in config.sessions:
@@ -132,6 +133,7 @@ def describe_runtime_name(
     config: HubConfig, runtime_name: str
 ) -> tuple[str | None, str]:
     """Map a live runtime name back to its configured session and CLI alias."""
+    validate_runtime_namespaces(config)
     if runtime_name in config.sessions:
         return runtime_name, f"{runtime_name}+shared"
 
