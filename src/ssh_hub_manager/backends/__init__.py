@@ -28,6 +28,29 @@ if TYPE_CHECKING:
     from .tmux import TmuxBackend
 
 
+def _load_backend(name: str):
+    """Resolve a public backend facade lazily, honoring module-level overrides."""
+    backend = globals().get(name)
+    if backend is not None:
+        return backend
+
+    if name == "TmuxBackend":
+        from .tmux import TmuxBackend
+
+        backend = TmuxBackend
+    elif name == "DtachBackend":
+        from .dtach import DtachBackend
+
+        backend = DtachBackend
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    # Cache the facade just as a normal eager package export would. Tests and
+    # embedding applications can still replace this module attribute.
+    globals()[name] = backend
+    return backend
+
+
 def create_backend(
     config: SessionBackendConfig,
     state_dir: Path,
@@ -36,27 +59,20 @@ def create_backend(
 ) -> TmuxBackend | DtachBackend:
     """Create the compatibility facade for the configured runtime adapter."""
     if config.kind == "tmux":
-        from .tmux import TmuxBackend
+        backend_type = _load_backend("TmuxBackend")
+    elif config.kind == "dtach":
+        backend_type = _load_backend("DtachBackend")
+    else:
+        raise BackendError(f"unsupported session backend: {config.kind}")
 
-        return TmuxBackend(state_dir, config.command, require_running=require_running)
-    if config.kind == "dtach":
-        from .dtach import DtachBackend
-
-        return DtachBackend(state_dir, config.command, require_running=require_running)
-    raise BackendError(f"unsupported session backend: {config.kind}")
+    return backend_type(
+        state_dir, config.command, require_running=require_running
+    )
 
 
 def __getattr__(name: str):
     """Preserve public facade imports without eager circular dependencies."""
-    if name == "TmuxBackend":
-        from .tmux import TmuxBackend
-
-        return TmuxBackend
-    if name == "DtachBackend":
-        from .dtach import DtachBackend
-
-        return DtachBackend
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return _load_backend(name)
 
 
 __all__ = [

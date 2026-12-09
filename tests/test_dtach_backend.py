@@ -89,19 +89,25 @@ class FakeSystemd:
         raise AssertionError(f"unexpected command: {argv}")
 
 
-def test_factory_selects_dtach_backend(monkeypatch, tmp_path):
-    class FakeDtachBackend:
+@pytest.mark.parametrize(
+    ("kind", "backend_attribute"),
+    [("dtach", "DtachBackend"), ("tmux", "TmuxBackend")],
+)
+def test_factory_selects_public_backend_override(
+    monkeypatch, tmp_path, kind, backend_attribute
+):
+    class FakeBackend:
         def __init__(self, state_dir, command, *, require_running=False):
             self.args = (state_dir, command, require_running)
 
-    monkeypatch.setattr(backends, "DtachBackend", FakeDtachBackend)
+    monkeypatch.setattr(backends, backend_attribute, FakeBackend)
     backend = backends.create_backend(
-        SessionBackendConfig("dtach", "dtach"),
+        SessionBackendConfig(kind, kind),
         tmp_path,
         require_running=True,
     )
-    assert isinstance(backend, FakeDtachBackend)
-    assert backend.args == (tmp_path, "dtach", True)
+    assert isinstance(backend, FakeBackend)
+    assert backend.args == (tmp_path, kind, True)
 
 
 def test_dtach_runtime_environment_drops_gateway_session_identity(tmp_path, monkeypatch):
