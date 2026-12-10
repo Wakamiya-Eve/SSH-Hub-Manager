@@ -107,3 +107,22 @@ def test_gateway_check_command(configured, capsys):
         "--host-key", str(host_key),
     ]) == 0
     assert "native SSH channel gateway prerequisites" in capsys.readouterr().out
+
+
+def test_core_commands_work_without_dashboard_extra(configured):
+    import subprocess
+    import sys
+
+    # A fresh interpreter also catches accidental top-level web imports.
+    code = """
+import sys
+for name in ('fastapi', 'uvicorn', 'pydantic'):
+    sys.modules[name] = None
+from ssh_hub_manager.cli import main
+assert main(['--config', sys.argv[1], 'config-check']) == 0
+assert main(['dashboard-serve']) == 2
+"""
+    result = subprocess.run([sys.executable, "-c", code, str(configured[0])],
+                            cwd=Path(__file__).parents[1] / "src", capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert ".[dashboard]" in result.stderr

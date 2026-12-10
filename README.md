@@ -64,6 +64,33 @@ Select `credential_provider = "forwarded_agent"` for an agent target. Connect wi
 
 The active listener uses AsyncSSH to map session, TCP-forwarding and StreamLocal channels to the configured target. Shell still uses SessionCoordinator and the selected tmux/dtach runtime; Exec and SFTP continue to use the existing OpenSSH relays. The gateway supports direct TCP (including -L/-D/-W), reverse TCP (-R), StreamLocal forwarding and untrusted X11 forwarding. Target-side SSH authorization and strict known_hosts verification remain in force. See [docs/CHANNEL_GATEWAY.md](docs/CHANNEL_GATEWAY.md) for the channel matrix, deployment, limitations and acceptance steps.
 
+## SH-16 optional local Dashboard API
+
+Install with `pip install -e '.[dashboard]'` or use `.[dashboard,dev]` for API tests.
+Run `ssh-hub --config /path/to/config.toml dashboard-serve` as the dtach Hub account.
+Set `SSH_HUB_DASHBOARD_TOKEN` to a random secret of at least 32 printable non-space
+ASCII characters. Supply it in the `Authorization: Bearer <token>` header on every
+request. Anyone with the token and access to the listener can close sessions and
+read transcripts. Keep it out of URLs, repository files and logs.
+
+The JSON API listens on `127.0.0.1:8780`. For remote access, forward the port
+through the management SSH connection to the Hub. Browser requests must use the
+same local origin. The CLI and SSH Gateway can run without the dashboard extra.
+
+| Method | Path | Result |
+|---|---|---|
+| GET | `/api/v1/configured-sessions` | Templates and creation eligibility |
+| GET | `/api/v1/sessions` | Live runtimes including those with zero clients |
+| POST | `/api/v1/sessions` | Send `{"configured_session":"<name>"}` to create a detached runtime |
+| POST | `/api/v1/sessions/{ref}/detach` | Disconnect all attached clients |
+| POST | `/api/v1/sessions/{ref}/close` | Stop the runtime and report archive status separately |
+| GET | `/api/v1/logs` | Archived TXT metadata, optionally filtered by `session_id` |
+| GET | `/api/v1/logs/{log_id}` | Text preview, byte size and truncation flag |
+
+Use the returned `session_ref` and `log_id` as URL path components. After Close,
+check both `runtime_closed` and `archive_status`. A pending or failed export can
+accompany a successful shutdown. Render transcript content as plain text.
+
 ## Quick start
 
 ```bash

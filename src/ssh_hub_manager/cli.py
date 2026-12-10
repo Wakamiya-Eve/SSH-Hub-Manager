@@ -73,6 +73,9 @@ def _parser() -> argparse.ArgumentParser:
     listener.add_argument("session")
     listener.add_argument("--user", required=True, help="non-root Hub runtime account")
     listener.add_argument("--host-key", type=Path, required=True, help="absolute sshd host private key path")
+    subparsers.add_parser(
+        "dashboard-serve", help="serve the optional local Dashboard API (SSH_HUB_DASHBOARD_TOKEN)"
+    )
     subparsers.add_parser("backend-serve")
     subparsers.add_parser("backend-ready")
     subparsers.add_parser("deploy-check")
@@ -90,6 +93,21 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "dashboard-serve":
+        try:
+            from .dashboard.app import serve
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"fastapi", "pydantic", "uvicorn"}:
+                raise
+            print("[FAIL] install the dashboard extra with pip install -e '.[dashboard]'", file=sys.stderr)
+            return 2
+        try:
+            serve(args.config, os.environ.pop("SSH_HUB_DASHBOARD_TOKEN", ""))
+        except (ValueError, BackendError, OSError) as exc:
+            print(f"[FAIL] dashboard: {exc}", file=sys.stderr)
+            return 2
+        return 0
+
     if args.command == "env-check":
         backend = SessionBackendConfig(kind="tmux", command="tmux")
         if args.config.is_file():
