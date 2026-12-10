@@ -16,7 +16,7 @@ As administrator install distro packages: sudo apt install git python3 python3-v
 bash scripts/setup.sh
 ~~~
 
-Edit ~/.config/ssh-hub-manager/config.toml: enable intended targets, fill host/user/identity_file/known_hosts, set hub.listen_host to a specific trusted LAN/VPN IP (loopback for local tests), hub.require_backend_service=true, and configure session listen_port. Install the Windows public key in authorized_keys and provision target keys and independently verified host keys. Do not commit these files.
+Edit ~/.config/ssh-hub-manager/config.toml: enable intended targets, fill host/user/identity_file/known_hosts, set hub.listen_hosts to one or more specific trusted LAN/VPN IPs (or retain the legacy hub.listen_host for one IP), hub.require_backend_service=true, and configure session listen_port. Install the Windows public key in authorized_keys and provision target keys and independently verified host keys. Do not commit these files.
 
 ~~~bash
 bash scripts/check.sh --preflight

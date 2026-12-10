@@ -9,10 +9,13 @@ from typing import Mapping
 
 @dataclass(frozen=True, slots=True)
 class HubSettings:
+    # listen_host remains the compatibility alias for the first address.
+    # New configurations should use listen_hosts for one or more explicit IPs.
     listen_host: str
     state_dir: Path
     log_dir: Path
     require_backend_service: bool = False
+    listen_hosts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

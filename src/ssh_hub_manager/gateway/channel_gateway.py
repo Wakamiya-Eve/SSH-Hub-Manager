@@ -88,12 +88,20 @@ def check_gateway(config: HubConfig, name: str, host_key: Path) -> None:
     session = resolve_session(config, name)
     if session.listen_port is None or not 1024 <= session.listen_port <= 65535:
         raise GatewayError("channel gateway requires a listen_port between 1024 and 65535")
-    try:
-        address = ipaddress.ip_address(config.hub.listen_host)
-    except ValueError as exc:
-        raise GatewayError("hub.listen_host must be an explicit IP address") from exc
-    if address.is_unspecified or address.is_multicast:
-        raise GatewayError("channel gateway must bind a specific unicast or loopback IP")
+    listen_hosts = config.hub.listen_hosts or (config.hub.listen_host,)
+    for listen_host in listen_hosts:
+        try:
+            address = ipaddress.ip_address(listen_host)
+        except ValueError as exc:
+            raise GatewayError(
+                f"hub listener address must be an explicit IP address: {listen_host!r}"
+            ) from exc
+        if "%" in str(address):
+            raise GatewayError("scoped IPv6 listener addresses are not supported")
+        if address.is_unspecified or address.is_multicast:
+            raise GatewayError(
+                "channel gateway must bind specific unicast or loopback IP addresses"
+            )
     _secure_file(Path(host_key), "Hub SSH host private key", private=True)
     _secure_file(config.client_auth.authorized_keys_file, "frontend authorized_keys")
     target = config.targets[session.target]
@@ -1001,7 +1009,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
 
 
 async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:
-    """Run one target-specific AsyncSSH listener in the foreground."""
+    """Run one target-specific gateway on every configured local address."""
     check_gateway(config, name, host_key)
     session = resolve_session(config, name)
     _secure_directory(config.hub.state_dir, "Hub state directory")
@@ -1009,33 +1017,46 @@ async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:
     _secure_directory(xauth_dir, "Xauthority directory")
     xauth_path = xauth_dir / f"{name}.Xauthority"
     allowed_user = pwd.getpwuid(os.geteuid()).pw_name
+    listen_hosts = config.hub.listen_hosts or (config.hub.listen_host,)
+    listeners = []
 
-    listener = await asyncssh.listen(
-        config.hub.listen_host,
-        session.listen_port,
-        server_factory=lambda: GatewaySSHServer(
-            config, name, allowed_user, xauth_path
-        ),
-        server_host_keys=[str(host_key)],
-        authorized_client_keys=str(config.client_auth.authorized_keys_file),
-        public_key_auth=True,
-        password_auth=False,
-        kbdint_auth=False,
-        gss_auth=False,
-        gss_kex=False,
-        host_based_auth=False,
-        allow_pty=True,
-        agent_forwarding=uses_agent(config, name),
-        x11_forwarding=True,
-        x11_auth_path=str(xauth_path),
-        accept_env=["LANG", "LC_*"],
-        encoding=None,
-        line_editor=False,
-        login_timeout=60,
-        rdns_lookup=False,
-    )
     try:
-        await listener.wait_closed()
+        # Each explicit address gets its own socket, while all sockets share
+        # the same configured Session, authentication policy and server factory.
+        # If any bind fails, close earlier sockets rather than run partially.
+        for listen_host in listen_hosts:
+            listener = await asyncssh.listen(
+                listen_host,
+                session.listen_port,
+                server_factory=lambda: GatewaySSHServer(
+                    config, name, allowed_user, xauth_path
+                ),
+                server_host_keys=[str(host_key)],
+                authorized_client_keys=str(config.client_auth.authorized_keys_file),
+                public_key_auth=True,
+                password_auth=False,
+                kbdint_auth=False,
+                gss_auth=False,
+                gss_kex=False,
+                host_based_auth=False,
+                allow_pty=True,
+                agent_forwarding=uses_agent(config, name),
+                x11_forwarding=True,
+                x11_auth_path=str(xauth_path),
+                accept_env=["LANG", "LC_*"],
+                encoding=None,
+                line_editor=False,
+                login_timeout=60,
+                rdns_lookup=False,
+            )
+            listeners.append(listener)
+
+        await asyncio.gather(*(listener.wait_closed() for listener in listeners))
     finally:
-        listener.close()
-        await listener.wait_closed()
+        for listener in listeners:
+            listener.close()
+        if listeners:
+            await asyncio.gather(
+                *(listener.wait_closed() for listener in listeners),
+                return_exceptions=True,
+            )

@@ -568,6 +568,10 @@ def test_check_gateway_validates_hub_key_and_target_trust(configured, tmp_path):
         'authorized_keys_file = "authorized_keys"',
         f'authorized_keys_file = "{authorized_keys}"',
     )
+    raw = raw.replace(
+        'listen_host = "127.0.0.1"',
+        'listen_hosts = ["192.168.7.21", "10.144.144.4"]',
+    )
     raw = raw.replace("logging = true", "logging = true\nlisten_port = 2201")
     path.write_text(raw, encoding="utf-8")
     config = load_config(path)
@@ -740,3 +744,110 @@ def test_restrict_authorized_key_disables_pty_forwarding_agent_and_x11(
     assert "DISPLAY" not in env
     assert "XAUTHORITY" not in env
     assert "SSH_HUB_X11_FORWARDING" not in env
+
+
+def _multi_address_gateway_config(configured):
+    path, _, _, _ = configured
+    raw = path.read_text(encoding="utf-8").replace(
+        'listen_host = "127.0.0.1"',
+        'listen_hosts = ["192.168.7.21", "10.144.144.4"]',
+    )
+    raw = raw.replace("logging = true", "logging = true\nlisten_port = 2201")
+    path.write_text(raw, encoding="utf-8")
+    return load_config(path)
+
+
+def test_gateway_binds_same_session_port_on_every_configured_address(
+    configured, monkeypatch, tmp_path
+):
+    config = _multi_address_gateway_config(configured)
+    calls = []
+    listeners = []
+
+    class Listener:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+        async def wait_closed(self):
+            return None
+
+    async def fake_listen(host, port, **kwargs):
+        calls.append((host, port, kwargs))
+        listener = Listener()
+        listeners.append(listener)
+        return listener
+
+    monkeypatch.setattr(gateway, "check_gateway", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(gateway, "_secure_directory", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(gateway.asyncssh, "listen", fake_listen)
+
+    asyncio.run(gateway.serve_gateway(config, "test-default", tmp_path / "host_key"))
+
+    assert [(host, port) for host, port, _ in calls] == [
+        ("192.168.7.21", 2201),
+        ("10.144.144.4", 2201),
+    ]
+    assert len(listeners) == 2
+    assert all(listener.closed for listener in listeners)
+
+
+def test_gateway_closes_first_listener_if_later_address_bind_fails(
+    configured, monkeypatch, tmp_path
+):
+    config = _multi_address_gateway_config(configured)
+    first_listener = None
+
+    class Listener:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+        async def wait_closed(self):
+            return None
+
+    async def fake_listen(host, port, **kwargs):
+        nonlocal first_listener
+        if host == "10.144.144.4":
+            raise OSError("second address unavailable")
+        first_listener = Listener()
+        return first_listener
+
+    monkeypatch.setattr(gateway, "check_gateway", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(gateway, "_secure_directory", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(gateway.asyncssh, "listen", fake_listen)
+
+    with pytest.raises(OSError, match="second address unavailable"):
+        asyncio.run(gateway.serve_gateway(config, "test-default", tmp_path / "host_key"))
+
+    assert first_listener is not None
+    assert first_listener.closed
+
+
+def test_same_session_id_resumes_same_runtime_across_listener_addresses(
+    configured, tmp_path
+):
+    config = _multi_address_gateway_config(configured)
+    session_id = "a83f29d17c4e6b908a2d51f3e7c60942"
+
+    # Each listener accepts a separate SSH transport, but both instantiate
+    # the gateway for the same configured Session.
+    lan_server = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "lan-Xauthority"
+    )
+    easytier_server = gateway.GatewaySSHServer(
+        config, "test-default", "hubuser", tmp_path / "easytier-Xauthority"
+    )
+
+    username = f"hubuser+{session_id}"
+    assert lan_server.begin_auth(username) is True
+    assert easytier_server.begin_auth(username) is True
+    assert lan_server.session_identity.mode == "resume"
+    assert easytier_server.session_identity.mode == "resume"
+    assert lan_server.session_identity.runtime_name == (
+        easytier_server.session_identity.runtime_name
+    )

@@ -70,6 +70,34 @@ def _integer(table: dict[str, Any], key: str, where: str, default: int, minimum:
     return value
 
 
+def _parse_listen_hosts(value: Any, where: str) -> tuple[str, ...]:
+    """Validate an explicit, non-empty list of local unicast listener addresses."""
+    if not isinstance(value, list) or not value:
+        raise ConfigError(f"{where} must be a non-empty array of explicit IP addresses")
+
+    hosts: list[str] = []
+    seen: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip() or "\x00" in item:
+            raise ConfigError(f"{where}[{index}] must be a non-empty IP address")
+        host = item.strip()
+        if "%" in host:
+            raise ConfigError(f"{where}[{index}] must not use a scoped IPv6 address")
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError as exc:
+            raise ConfigError(f"{where}[{index}] must be an explicit IP address") from exc
+        if address.is_unspecified or address.is_multicast:
+            raise ConfigError(
+                f"{where}[{index}] must be a specific unicast or loopback IP address"
+            )
+        if address in seen:
+            raise ConfigError(f"{where} contains duplicate listener address {host!r}")
+        seen.add(address)
+        hosts.append(host)
+    return tuple(hosts)
+
+
 def _path(value: Any, where: str, base_dir: Path, default: str | None = None) -> Path:
     if value is None:
         if default is None:
@@ -119,12 +147,26 @@ def load_config(path: str | Path) -> HubConfig:
     base_dir = config_path.parent
 
     hub_raw = _table(raw.get("hub"), "hub")
-    _keys(hub_raw, {"listen_host", "state_dir", "log_dir", "require_backend_service"}, "hub")
+    _keys(
+        hub_raw,
+        {"listen_host", "listen_hosts", "state_dir", "log_dir", "require_backend_service"},
+        "hub",
+    )
+    if "listen_host" in hub_raw and "listen_hosts" in hub_raw:
+        raise ConfigError("hub must specify either listen_host or listen_hosts, not both")
+    if "listen_hosts" in hub_raw:
+        listen_hosts = _parse_listen_hosts(hub_raw["listen_hosts"], "hub.listen_hosts")
+        listen_host = listen_hosts[0]
+    else:
+        # Backward compatibility for existing single-address configurations.
+        listen_host = _string(hub_raw, "listen_host", "hub", "127.0.0.1")
+        listen_hosts = ()
     hub = HubSettings(
-        listen_host=_string(hub_raw, "listen_host", "hub", "127.0.0.1"),
+        listen_host=listen_host,
         state_dir=_path(hub_raw.get("state_dir"), "hub.state_dir", base_dir, "~/.local/state/ssh-hub-manager"),
         log_dir=_path(hub_raw.get("log_dir"), "hub.log_dir", base_dir, "~/.local/state/ssh-hub-manager/logs"),
         require_backend_service=_boolean(hub_raw, "require_backend_service", "hub", False),
+        listen_hosts=listen_hosts,
     )
 
     logging_raw = _table(raw.get("logging"), "logging")

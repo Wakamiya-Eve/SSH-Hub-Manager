@@ -246,6 +246,22 @@ def test_listener_is_fixed_key_only_and_has_sftp_marker(configured):
     assert "Subsystem sftp /bin/false ssh-hub-sftp-v1" in output.splitlines()
 
 
+def test_legacy_listener_renders_all_configured_addresses(configured):
+    config = _listener_config(configured)
+    path = config.source_path
+    raw = path.read_text(encoding="utf-8").replace(
+        'listen_host = "127.0.0.1"',
+        'listen_hosts = ["192.168.7.21", "10.144.144.4"]',
+    )
+    path.write_text(raw, encoding="utf-8")
+    config = load_config(path)
+    output = render_listener_config(
+        config, "test-default", user="hubuser", host_key=Path("/etc/ssh/host_key")
+    )
+    assert "ListenAddress 192.168.7.21" in output.splitlines()
+    assert "ListenAddress 10.144.144.4" in output.splitlines()
+
+
 def test_listener_rejects_root_wildcard_and_unsafe_paths(configured):
     config = _listener_config(configured)
     kwargs = {"user": "hubuser", "host_key": Path("/etc/ssh/host_key"),

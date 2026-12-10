@@ -34,14 +34,20 @@ def render_listener_config(config: HubConfig, name: str, *, user: str,
         raise GatewayError("session has no listen_port configured")
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", user) or user == "root":
         raise GatewayError("listener requires a named non-root runtime user")
-    try:
-        address = ipaddress.ip_address(config.hub.listen_host)
-    except ValueError as exc:
-        raise GatewayError("hub.listen_host must be an explicit IP address") from exc
-    if '%' in str(address):
-        raise GatewayError("scoped IPv6 listener addresses are not supported")
-    if address.is_unspecified or address.is_multicast:
-        raise GatewayError("listener must bind a specific unicast or loopback IP")
+    listen_hosts = config.hub.listen_hosts or (config.hub.listen_host,)
+    addresses = []
+    for listen_host in listen_hosts:
+        try:
+            address = ipaddress.ip_address(listen_host)
+        except ValueError as exc:
+            raise GatewayError(
+                f"hub listener address must be an explicit IP address: {listen_host!r}"
+            ) from exc
+        if '%' in str(address):
+            raise GatewayError("scoped IPv6 listener addresses are not supported")
+        if address.is_unspecified or address.is_multicast:
+            raise GatewayError("listener must bind specific unicast or loopback IP addresses")
+        addresses.append(address)
     if not 1024 <= session.listen_port <= 65535:
         raise GatewayError("listener port must be between 1024 and 65535")
     key = _safe_path(host_key)
@@ -55,7 +61,7 @@ def render_listener_config(config: HubConfig, name: str, *, user: str,
     return "\n".join([
         "# SSH Hub Manager: dedicated listener; install as a root-owned config.",
         f"Port {session.listen_port}",
-        f"ListenAddress {address}",
+        *[f"ListenAddress {address}" for address in addresses],
         f"HostKey {key}",
         "PidFile none",
         "PermitRootLogin no",

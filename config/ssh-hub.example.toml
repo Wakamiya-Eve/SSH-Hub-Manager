@@ -4,7 +4,9 @@
 [hub]
 # Set true for managed systemd mode. Tmux uses a shared server; dtach uses user services and lingering.
 require_backend_service = false
-listen_host = "127.0.0.1"
+# Bind each configured Session to every explicit local address below.
+# Legacy single-address configurations may continue to use listen_host.
+listen_hosts = ["127.0.0.1"]
 state_dir = "~/.local/state/ssh-hub-manager"
 log_dir = "~/.local/state/ssh-hub-manager/logs"
 

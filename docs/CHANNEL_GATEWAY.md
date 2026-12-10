@@ -37,6 +37,32 @@ ssh -L, ssh -D, ssh -W and ProxyJump-style direct channels use direct-tcpip. Dyn
 - Direct and remote forwarding are not silently redirected to Hub-local destinations. Destination DNS/TCP and remote listener creation are performed by the configured target SSH server, so target-side AllowTcpForwarding, PermitOpen, PermitListen, AllowStreamLocalForwarding and account policy remain authoritative.
 - The Hub does not grant TUN/TAP devices or arbitrary local command execution. TUN/TAP (ssh -w) remains unsupported because it requires a separate privileged network-device and routing design.
 
+## Multiple local listener addresses
+
+A Hub can expose one configured Session through multiple explicit local IP
+addresses while keeping a single Gateway process and one port per Session:
+
+~~~toml
+[hub]
+listen_hosts = ["192.168.7.21", "10.144.144.4"]
+~~~
+
+The gateway creates one listening socket per address, using the same
+`Session.listen_port`, host key, authorized_keys policy and configured Session.
+All addresses must already be assigned to the Hub host when the service starts.
+If any bind fails, listeners already opened by that process are closed and the
+service exits instead of running with only a subset of the configured
+addresses. The legacy `listen_host` string remains supported for existing
+single-address configurations; do not configure both keys.
+
+The local destination address is not part of SH-15 Runtime identity. Each
+listener creates a Gateway server for the same configured Session, and the
+Runtime name is derived from that configured Session plus the SSH username's
+Session ID. Therefore `ssh-hub+<id>` connecting through either address resumes
+the same Runtime. The bare `ssh-hub` username still creates a new Runtime for
+each separate SSH transport, regardless of which address it reaches. Different
+configured Session names remain separate Runtime namespaces.
+
 ## Connection and lifecycle behavior
 
 - One inbound SSH transport can carry multiple session and forwarding channels. AsyncSSH owns channel framing, SSH window flow control and channel request parsing.
