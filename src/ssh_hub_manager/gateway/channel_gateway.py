@@ -19,6 +19,7 @@ import signal
 import stat
 import struct
 import sys
+import tempfile
 import termios
 from pathlib import Path
 from typing import Any
@@ -290,6 +291,7 @@ class GatewaySSHServer(asyncssh.SSHServer):
         # Fail closed until begin_auth() binds a validated identity to this
         # frontend SSH transport.
         self.session_identity: SessionIdentity | None = None
+        self._create_token = None
         self._target_connection: Any = None
         self._target_monitor_task: asyncio.Task | None = None
         self._connect_lock = asyncio.Lock()
@@ -299,8 +301,27 @@ class GatewaySSHServer(asyncssh.SSHServer):
     def connection_made(self, connection: Any) -> None:
         self.connection = connection
 
+    def shell_create_fds(self, env: dict[str, str]) -> tuple[int, ...]:
+        """Share one anonymous byte across this transport's dtach CREATE dispatchers."""
+        if (self.config.session_backend.kind != "dtach" or
+                env.get("SSH_HUB_SESSION_MODE") != "create"):
+            return ()
+        if self._closed:
+            raise OSError("SSH transport closed")
+        if self._create_token is None:
+            token = tempfile.TemporaryFile()
+            token.write(b"1")
+            token.seek(0)
+            self._create_token = token
+        fd = self._create_token.fileno()
+        env["SSH_HUB_CREATE_FD"] = str(fd)
+        return (fd,)
+
     def connection_lost(self, exc: Exception | None) -> None:
         self._closed = True
+        if self._create_token is not None:
+            self._create_token.close()
+            self._create_token = None
         for listener in self._listeners:
             try:
                 listener.close()
@@ -728,6 +749,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         # Never inherit operator/client-controlled values for the internal
         # Session routing contract.
         for key in (
+            "SSH_HUB_CREATE_FD",
             "SSH_HUB_ALLOWED_USER",
             "SSH_HUB_SESSION_MODE",
             "SSH_HUB_RUNTIME_SESSION",
@@ -899,6 +921,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
                 _set_terminal_size(master, self.term_size)
                 # Build the child environment after the PTY slave name is known.
                 env = self._child_environment()
+                pass_fds = self.gateway.shell_create_fds(env)
 
                 def acquire_controlling_tty() -> None:
                     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -911,6 +934,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
                     env=env,
                     start_new_session=True,
                     preexec_fn=acquire_controlling_tty,
+                    pass_fds=pass_fds,
                 )
                 os.close(slave)
                 slave = -1

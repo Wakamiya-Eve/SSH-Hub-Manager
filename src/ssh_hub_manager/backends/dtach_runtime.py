@@ -745,8 +745,10 @@ class DtachSessionRuntime:
         metadata_path.unlink(missing_ok=True)
 
 
-    def terminate(self, name: str) -> None:
+    def terminate(self, name: str, *, before_stop: Callable[[], None] | None = None) -> None:
         validate_session_name(name)
         with self._locked():
+            if before_stop is not None:
+                before_stop()
             self._detach_clients_unlocked(name)
             self._terminate_unlocked(name)

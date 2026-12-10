@@ -537,3 +537,19 @@ def test_dtach_runtime_rejects_unvalidated_version(tmp_path, returncode, version
             which=lambda _: "/usr/bin/dtach",
             run=unsupported_version,
         )
+
+
+def test_close_guard_runs_under_lock_before_detaching(tmp_path, monkeypatch):
+    backend = backends.DtachBackend(tmp_path, which=lambda name: name, run=version_run)
+    runtime = backend.runtime
+    monkeypatch.setattr(runtime, "_detach_clients_unlocked", lambda name: pytest.fail("detached"))
+    monkeypatch.setattr(runtime, "_terminate_unlocked", lambda name: pytest.fail("terminated"))
+
+    def reject_changed_instance():
+        with (runtime.directory / "lifecycle.lock").open("rb") as lock:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        raise BackendError("changed")
+
+    with pytest.raises(BackendError, match="changed"):
+        backend.terminate("lab", before_stop=reject_changed_instance)

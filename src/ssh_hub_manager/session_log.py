@@ -344,17 +344,42 @@ def prune(spec: LogSpec, name: str):
                     raw.unlink()
 
 
+def _archive_instance(directory: Path) -> Path | None:
+    raw = rotate(directory)
+    # Recover missing text exports from an earlier interrupted rotation.
+    with _lock(directory):
+        for segment in directory.glob("*.raw"):
+            if segment.name != "active.raw" and not segment.with_suffix(".txt").exists():
+                export_text(segment)
+    return raw
+
+
+def finalize_instance(spec: LogSpec, name: str, instance: str) -> tuple[bool, int]:
+    """After recorder exit, repair only this instance and verify its exports."""
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9a-f]{8}", instance):
+        raise LogError("invalid recorder instance")
+    directory = _session_dir(spec, name, create=False) / instance
+    _private_dir(directory, create=False)
+    _archive_instance(directory)
+    with _lock(directory):
+        count = 0
+        for raw in directory.glob("*.raw"):
+            if raw.name == "active.raw":
+                if raw.stat().st_size:
+                    raise LogError("unarchived transcript bytes remain")
+                continue
+            os.close(_file(raw.with_suffix(".txt"), os.O_RDONLY | os.O_NONBLOCK))
+            count += 1
+        clean = _read(directory / "status").strip() == b"closed"
+    return clean, count
+
+
 def archive_session(spec: LogSpec, name: str) -> tuple[Path, ...]:
     paths = []
     for directory in _instances(spec, name):
-        raw = rotate(directory)
+        raw = _archive_instance(directory)
         if raw is not None:
             paths.append(raw)
-        # Recover missing text exports from an earlier interrupted rotation.
-        with _lock(directory):
-            for raw in directory.glob("*.raw"):
-                if raw.name != "active.raw" and not raw.with_suffix(".txt").exists():
-                    export_text(raw)
     prune(spec, name)
     return tuple(paths)
 

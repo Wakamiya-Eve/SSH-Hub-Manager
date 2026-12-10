@@ -80,6 +80,10 @@ def open_session(
         backend = backend_factory(config.session_backend, config.hub.state_dir)
 
     env = os.environ if environ is None else environ
+    create_fd = env.get("SSH_HUB_CREATE_FD") if session_mode == "create" else None
+    if create_fd is not None and env is os.environ:
+        os.environ.pop("SSH_HUB_CREATE_FD", None)
+        os.set_inheritable(int(create_fd), False)
     current = env.get("SSH_AUTH_SOCK")
     # Credential and target policy always use the Configured Session name,
     # never the dynamic Runtime name.
@@ -100,10 +104,17 @@ def open_session(
             raise GatewayError("forwarded agent use is disabled by frontend key restrictions")
         selected = None if agent_disabled else (socket or select_agent(config, name, current))
 
-        return shell_command(
+        argv = shell_command(
             config, session, agent_socket=selected,
             x11_forwarding=env.get("SSH_HUB_X11_FORWARDING") == "1",
         )
+
+        # Only a missing runtime invokes launch, under the existing lifecycle
+        # lock. Sibling channels share the file offset and can attach freely,
+        # but cannot recreate this ID after the original runtime exits.
+        if create_fd is not None and os.read(int(create_fd), 1) != b"1":
+            raise GatewayError("persistent session ended; reconnect for a new Session ID")
+        return argv
 
     log = shell_log_spec(config, session)
     if session_mode == "resume":

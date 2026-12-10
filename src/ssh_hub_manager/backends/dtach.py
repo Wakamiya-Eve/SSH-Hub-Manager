@@ -92,8 +92,8 @@ class DtachBackend:
     def list_sessions(self) -> tuple[SessionState, ...]:
         return self.runtime.list_sessions()
 
-    def terminate(self, name: str) -> None:
-        self.runtime.terminate(name)
+    def terminate(self, name: str, *, before_stop: Callable[[], None] | None = None) -> None:
+        self.runtime.terminate(name, before_stop=before_stop)
 
     def health(self, name: str) -> SessionState | None:
         return self.runtime.health(name)

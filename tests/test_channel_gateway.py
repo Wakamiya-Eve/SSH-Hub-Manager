@@ -475,13 +475,20 @@ def test_child_environment_preserves_empty_exec_and_channel_metadata(configured,
     assert env["SSH_CLIENT"] == "192.0.2.50 55000 2201"
 
 
+@pytest.mark.parametrize("dynamic_dtach", [False, True])
 def test_run_sets_ssh_tty_after_allocating_the_pty(
-    configured, monkeypatch, tmp_path
+    configured, monkeypatch, tmp_path, dynamic_dtach
 ):
     _, config, _, _ = configured
+    if dynamic_dtach:
+        config = replace(config, session_backend=replace(config.session_backend, kind="dtach"))
     server = gateway.GatewaySSHServer(
         config, "test-default", "hubuser", tmp_path / "Xauthority"
     )
+
+    if dynamic_dtach:
+        server.begin_auth("hubuser")
+    monkeypatch.setenv("SSH_HUB_CREATE_FD", "untrusted")
 
     class Channel:
         def get_environment(self):
@@ -527,6 +534,18 @@ def test_run_sets_ssh_tty_after_allocating_the_pty(
     async def fake_create_subprocess_exec(*argv, **kwargs):
         stdin = kwargs["stdin"]
         captured["env"] = kwargs["env"]
+        if dynamic_dtach:
+            # Exercise a real child inheriting the same file description.
+            import subprocess
+            import sys
+            fd, = kwargs["pass_fds"]
+            assert str(fd) == kwargs["env"]["SSH_HUB_CREATE_FD"]
+            captured["token"] = subprocess.check_output(
+                [sys.executable, "-c", f"import os; os.write(1, os.read({fd}, 1))"],
+                pass_fds=(fd,),
+            ).strip()
+        else:
+            assert "SSH_HUB_CREATE_FD" not in kwargs["env"]
         captured["tty_name"] = gateway.os.ttyname(stdin)
         captured["stdin_isatty"] = gateway.os.isatty(stdin)
         captured["stdout_isatty"] = gateway.os.isatty(kwargs["stdout"])
@@ -552,6 +571,10 @@ def test_run_sets_ssh_tty_after_allocating_the_pty(
     assert captured["env"]["SSH_TTY"] == session._tty_name
     assert captured["env"]["TERM"] == "xterm-256color"
     assert session.channel.exit_status == 0
+    if dynamic_dtach:
+        assert captured["token"] == b"1"
+        assert gateway.os.read(int(captured["env"]["SSH_HUB_CREATE_FD"]), 1) == b""
+        server.connection_lost(None)
 
 
 def test_check_gateway_validates_hub_key_and_target_trust(configured, tmp_path):

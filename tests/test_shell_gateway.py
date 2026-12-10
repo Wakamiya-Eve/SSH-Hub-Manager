@@ -336,3 +336,38 @@ def test_failed_profile_does_not_leave_partial_shell(tmp_path):
     assert result.returncode != 0
     assert "initialization cd failed" in result.stderr
     assert "MUST_NOT_RUN" not in result.stdout
+
+
+def test_dtach_transport_can_reattach_but_never_recreate_closed_id(configured, tmp_path):
+    from ssh_hub_manager.backends import BackendError
+    from ssh_hub_manager.gateway.channel_gateway import GatewaySSHServer
+
+    config = configured[1]
+    session = replace(config.sessions["test-default"], backend="dtach")
+    config = replace(config, sessions={session.name: session},
+                     session_backend=replace(config.session_backend, kind="dtach"))
+    backend = FakeBackend()
+    server = GatewaySSHServer(config, session.name, "ssh-hub", tmp_path / "xauth")
+    server.begin_auth("ssh-hub")
+    identity = server.session_identity
+
+    def dispatch(mode):
+        env = _session_env(session.name, identity.session_id, mode)
+        fds = server.shell_create_fds(env)
+        assert bool(fds) == (mode == "create")
+        return dispatch_shell(config, session.name, environ=env, is_terminal=True,
+                              backend_factory=lambda *_: backend)
+
+    try:
+        assert dispatch("create") == dispatch("create") == 0
+        assert dispatch("resume") == 0
+        del backend.sessions[identity.runtime_name]
+        with pytest.raises(GatewayError, match="ended"):
+            dispatch("create")
+        with pytest.raises(BackendError, match="refusing"):
+            dispatch("resume")
+        assert not backend.sessions
+        assert server.shell_create_fds({"SSH_HUB_SESSION_MODE": "shared"}) == ()
+        assert server.shell_create_fds({}) == ()
+    finally:
+        server.connection_lost(None)

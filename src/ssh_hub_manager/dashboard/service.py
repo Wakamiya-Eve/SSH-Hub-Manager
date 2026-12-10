@@ -3,16 +3,18 @@
 import os
 import pwd
 import secrets
+import time
 from pathlib import Path
 
 from ..backends import BackendError, SessionState, create_backend
 from ..config import load_config
 from ..gateway.session_identity import (
-    describe_runtime_name, runtime_name_for_session_id, session_id_from_runtime_name,
-    validate_runtime_namespaces,
+    describe_runtime_name, resolve_session_reference, runtime_name_for_session_id,
+    session_id_from_runtime_name, validate_runtime_namespaces,
 )
 from ..gateway.shell import shell_command, shell_log_spec
 from ..models import HubConfig, Session
+from ..session_log import LogError, LogSpec, finalize_instance
 from .logs import list_archives, read_archive
 
 
@@ -104,6 +106,62 @@ class DashboardService:
         if state is None:
             raise BackendError("runtime exited during startup")
         return self._live_row(state)
+
+    def _live_reference(self, ref: str) -> tuple[Session, str]:
+        configured, name = resolve_session_reference(self.config, ref)
+        # Only accept an explicit dashboard row reference, never a bare
+        # template (the CLI treats that as an implicit shared instance).
+        if describe_runtime_name(self.config, name)[1] != ref:
+            raise ValueError("expected an explicit session reference")
+        if self.backend.health(name) is None:
+            raise LookupError("runtime is no longer running")
+        return self.config.sessions[configured], name
+
+    def detach_session(self, ref: str) -> dict:
+        _, name = self._live_reference(ref)
+        self.backend.detach(name)
+        state = self.backend.health(name)
+        if state is None:
+            raise BackendError("runtime exited during detach")
+        return self._live_row(state)
+
+    def close_and_archive(self, ref: str, *, timeout: float = 5.0) -> dict:
+        """Stop the runtime first. Report transcript failures separately."""
+        session, name = self._live_reference(ref)
+        tap = self.backend.output_tap
+        instance = tap.active_id(name)
+
+        def check_instance() -> None:
+            # Run inside the existing lifecycle lock. A shared name can be
+            # reused while this request waits for a concurrent create/close.
+            if self.backend.health(name) is None or tap.active_id(name) != instance:
+                raise BackendError("runtime changed before close; refresh the session list")
+
+        self.backend.terminate(name, before_stop=check_instance)
+        if self.backend.health(name) is not None:
+            raise BackendError("runtime still present after termination")
+
+        result = dict(session_ref=ref, runtime_closed=True, archive_status="failed",
+                      archived_txt_count=None)
+        try:
+            deadline = time.monotonic() + timeout
+            while instance and tap.active_id(name) == instance:
+                if time.monotonic() >= deadline:
+                    return {**result, "archive_status": "pending"}
+                time.sleep(0.05)
+            if not instance or instance.startswith("replay-"):
+                if not session.logging:
+                    result.update(archive_status="disabled", archived_txt_count=0)
+                return result
+            spec = LogSpec(self.config.hub.log_dir, self.config.log_settings)
+            clean, count = finalize_instance(spec, name, instance)
+            result.update(archive_status="complete" if clean else "incomplete",
+                          archived_txt_count=count)
+        except (BackendError, LogError, OSError, ValueError):
+            # The runtime is already gone. Never retry termination or claim a
+            # clean capture just because an older TXT exists for this name.
+            return result
+        return result
 
     def list_logs(self, *, session_id: str | None = None) -> list[dict]:
         """Resolve history from disk even when no runtime or configuration survives."""
