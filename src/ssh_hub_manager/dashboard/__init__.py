@@ -1,1 +1,1 @@
-"""Read-only SSH Hub dashboard queries."""
+"""SSH Hub dashboard management services."""

@@ -32,6 +32,22 @@ def resolve_session(config: HubConfig, name: str) -> Session:
     return session
 
 
+def shell_command(
+    config: HubConfig, session: Session, *, agent_socket: str | None = None,
+    x11_forwarding: bool = False,
+) -> list[str]:
+    profile = config.init_profiles[session.init_profile] if session.init_profile else None
+    return build_target_command(
+        config, session.target, mode="shell",
+        shell_command=build_profile_command(profile),
+        agent_socket=agent_socket, x11_forwarding=x11_forwarding,
+    )
+
+
+def shell_log_spec(config: HubConfig, session: Session) -> LogSpec | None:
+    return LogSpec(config.hub.log_dir, config.log_settings) if session.logging else None
+
+
 def open_session(
     config: HubConfig,
     name: str,
@@ -84,15 +100,12 @@ def open_session(
             raise GatewayError("forwarded agent use is disabled by frontend key restrictions")
         selected = None if agent_disabled else (socket or select_agent(config, name, current))
 
-        profile = config.init_profiles[session.init_profile] if session.init_profile else None
-        return build_target_command(
-            config, session.target, mode="shell",
-            shell_command=build_profile_command(profile),
-            agent_socket=selected,
+        return shell_command(
+            config, session, agent_socket=selected,
             x11_forwarding=env.get("SSH_HUB_X11_FORWARDING") == "1",
         )
 
-    log = LogSpec(config.hub.log_dir, config.log_settings) if session.logging else None
+    log = shell_log_spec(config, session)
     if session_mode == "resume":
         return backend.coordinator.attach_existing_session(runtime_name)
 

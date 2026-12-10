@@ -1,3 +1,5 @@
+import os
+import pwd
 from dataclasses import replace
 from unittest.mock import Mock
 
@@ -24,6 +26,7 @@ def test_single_snapshot_includes_detached_and_shared(configured):
         runtime_name=names[0], configured_session="test-default", target="test",
         session_ref="test-default+" + ids[0], session_id=ids[0], mode="dynamic",
         attached_clients=0, runtime_alive=True, logging_enabled=True, listen_port=None,
+        listen_hosts=("127.0.0.1",), resume_username=pwd.getpwuid(os.geteuid()).pw_name + "+" + ids[0],
     )
     assert rows[2]["mode"] == "shared"
     assert rows[2]["session_ref"] == "test-default+shared"

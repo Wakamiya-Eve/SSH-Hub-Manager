@@ -1,11 +1,18 @@
-"""Dashboard queries over existing Hub policy and runtime state."""
+"""Dashboard management over existing Hub policy and runtime state."""
 
+import os
+import pwd
+import secrets
 from pathlib import Path
 
-from ..backends import BackendError, create_backend
+from ..backends import BackendError, SessionState, create_backend
 from ..config import load_config
-from ..gateway.session_identity import describe_runtime_name, session_id_from_runtime_name
-from ..models import HubConfig
+from ..gateway.session_identity import (
+    describe_runtime_name, runtime_name_for_session_id, session_id_from_runtime_name,
+    validate_runtime_namespaces,
+)
+from ..gateway.shell import shell_command, shell_log_spec
+from ..models import HubConfig, Session
 from .logs import list_archives, read_archive
 
 
@@ -24,19 +31,21 @@ class DashboardService:
             require_running=config.hub.require_backend_service,
         ))
 
+    def _creation_blocker(self, session: Session) -> str | None:
+        target = self.config.targets[session.target]
+        if not target.enabled:
+            return "target_disabled"
+        if session.backend != "dtach" or self.config.session_backend.kind != "dtach":
+            return "unsupported_backend"
+        if self.config.credential_providers[target.credential_provider].kind != "hub_local":
+            return "requires_forwarded_agent"
+        return None
+
     def list_configured_sessions(self) -> list[dict]:
         """Report policy eligibility only. A configured port may have no listener."""
         rows = []
         for session in self.config.sessions.values():
-            target = self.config.targets[session.target]
-            provider = self.config.credential_providers[target.credential_provider]
-            reason = None
-            if not target.enabled:
-                reason = "target_disabled"
-            elif session.backend != "dtach":
-                reason = "unsupported_backend"
-            elif provider.kind != "hub_local":
-                reason = "requires_forwarded_agent"
+            reason = self._creation_blocker(session)
             rows.append(dict(
                 configured_session=session.name, target=session.target,
                 listen_port=session.listen_port, logging_enabled=session.logging,
@@ -55,19 +64,46 @@ class DashboardService:
             session_id=None if shared else session_id_from_runtime_name(name),
         )
 
+    def _live_row(self, state: SessionState) -> dict:
+        row = self._identity(state.name)
+        session = self.config.sessions.get(row["configured_session"])
+        username = None
+        if session:
+            account = pwd.getpwuid(os.geteuid()).pw_name
+            username = f"{account}+{row['session_id'] or 'shared'}"
+        row.update(
+            runtime_alive=True, attached_clients=state.attached_clients,
+            logging_enabled=session.logging if session else None,
+            listen_port=session.listen_port if session else None,
+            listen_hosts=self.config.hub.listen_hosts or (self.config.hub.listen_host,),
+            resume_username=username,
+        )
+        return row
+
     def list_sessions(self) -> list[dict]:
         """One snapshot for both views. Liveness refers to the local runtime."""
-        rows = []
-        for state in self.backend.list_sessions():
-            row = self._identity(state.name)
-            session = self.config.sessions.get(row["configured_session"])
-            row.update(
-                runtime_alive=True, attached_clients=state.attached_clients,
-                logging_enabled=session.logging if session else None,
-                listen_port=session.listen_port if session else None,
-            )
-            rows.append(row)
-        return rows
+        return [self._live_row(state) for state in self.backend.list_sessions()]
+
+    def create_session(self, configured_session: str) -> dict:
+        """Start a fresh dynamic shell without attaching the management process."""
+        session = self.config.sessions.get(configured_session)
+        if session is None:
+            raise ValueError("unknown configured session")
+        reason = self._creation_blocker(session)
+        if reason:
+            raise ValueError(reason)
+        validate_runtime_namespaces(self.config)
+        name = runtime_name_for_session_id(session.name, secrets.token_hex(16))
+        created = self.backend.coordinator.ensure_session(
+            name, lambda: shell_command(self.config, session),
+            log_spec=shell_log_spec(self.config, session),
+        )
+        if not created:
+            raise BackendError("generated runtime already exists")
+        state = self.backend.health(name)
+        if state is None:
+            raise BackendError("runtime exited during startup")
+        return self._live_row(state)
 
     def list_logs(self, *, session_id: str | None = None) -> list[dict]:
         """Resolve history from disk even when no runtime or configuration survives."""
