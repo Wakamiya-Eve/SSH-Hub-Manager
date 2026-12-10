@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -88,6 +89,16 @@ def _tap_paths(runtime: DtachSessionRuntime, name: str) -> tuple[Path, Path]:
 def replay_socket_path(runtime: DtachSessionRuntime, name: str) -> Path:
     validate_session_name(name)
     path = runtime.directory / f"r-{name}.sock"
+    if len(os.fsencode(path)) <= 100:
+        return path
+
+    # Keep the established path for short names (including the SH14 shared
+    # runtime). Dynamic SH15 names can exceed the conservative AF_UNIX path
+    # budget after the replay prefix is added, even when the dtach master
+    # socket itself still fits. A deterministic 160-bit digest keeps the
+    # replay endpoint short and stable across Gateway processes.
+    digest = hashlib.sha256(name.encode("ascii")).hexdigest()[:40]
+    path = runtime.directory / f"r~{digest}.sock"
     if len(os.fsencode(path)) > 100:
         raise BackendError("dtach replay socket path too long; configure a shorter state_dir")
     return path
