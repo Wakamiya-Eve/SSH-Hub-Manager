@@ -49,9 +49,14 @@ A dynamic runtime is named:
 The result uses a 40-bit configured-session namespace prefix plus the full
 128-bit Session ID. It is deterministic, valid under the existing backend
 session-name contract, and at most 45 characters. The Hub rejects a configured
-namespace collision at Gateway startup. This length also keeps the default
-`~/.local/state/ssh-hub-manager/dtach` Unix socket path within the existing
-100-byte dtach path limit. The legacy shared runtime retains the configured Session name and is not migrated.
+namespace collision at Gateway startup. With the default
+`~/.local/state/ssh-hub-manager` state directory, the dtach master socket still
+fits the conservative 100-byte path limit. The separate Replay control socket
+uses the readable `r-<Runtime>` name when it fits; otherwise it uses a stable
+160-bit SHA-256-derived filename. This keeps dynamic instances within the same
+path budget without shortening Session IDs or changing `state_dir`. Existing
+short names retain their previous Replay socket path. The legacy shared
+runtime retains the configured Session name and is not migrated.
 
 No database, background registry, or additional resident service is introduced.
 The configured Session remains the source of target, profile, credential and
