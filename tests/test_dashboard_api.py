@@ -172,3 +172,21 @@ def test_cli_binds_loopback_and_removes_token_from_child_environment(service, mo
     assert "SSH_HUB_DASHBOARD_TOKEN" not in os.environ
     assert run.call_args.kwargs == dict(host="127.0.0.1", port=8780, workers=1,
                                         proxy_headers=False, access_log=False)
+
+
+def test_bootstrap_assets_only_are_public_on_local_host(service):
+    with TestClient(app.create_app(service, TOKEN), base_url=BASE) as http:
+        for path, mime in [("/", "text/html"), ("/static/style.css", "text/css"),
+                           ("/static/app.mjs", "text/javascript"), ("/static/hub.mjs", "text/javascript")]:
+            response = http.get(path)
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith(mime)
+            assert TOKEN not in response.text
+            assert "frame-ancestors 'none'" in response.headers["content-security-policy"]
+        assert http.get("/", headers={"Host": "other.example"}).status_code == 403
+        assert http.get("/static/app.mjs", headers={"Origin": "null"}).status_code == 403
+        assert http.post("/").status_code == 401
+        for path in ("/static/app.py", "/static/%2e%2e/service.py", API + "/sessions", API + "/logs"):
+            assert http.get(path).status_code == 401
+        assert http.get("/static/app.py", headers=AUTH).status_code == 404
+    assert not service.backend.method_calls

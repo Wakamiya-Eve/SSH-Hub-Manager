@@ -64,18 +64,39 @@ Select `credential_provider = "forwarded_agent"` for an agent target. Connect wi
 
 The active listener uses AsyncSSH to map session, TCP-forwarding and StreamLocal channels to the configured target. Shell still uses SessionCoordinator and the selected tmux/dtach runtime; Exec and SFTP continue to use the existing OpenSSH relays. The gateway supports direct TCP (including -L/-D/-W), reverse TCP (-R), StreamLocal forwarding and untrusted X11 forwarding. Target-side SSH authorization and strict known_hosts verification remain in force. See [docs/CHANNEL_GATEWAY.md](docs/CHANNEL_GATEWAY.md) for the channel matrix, deployment, limitations and acceptance steps.
 
-## SH-16 optional local Dashboard API
+## SH-16 optional local Dashboard and API
 
 Install with `pip install -e '.[dashboard]'` or use `.[dashboard,dev]` for API tests.
 Run `ssh-hub --config /path/to/config.toml dashboard-serve` as the dtach Hub account.
 Set `SSH_HUB_DASHBOARD_TOKEN` to a random secret of at least 32 printable non-space
 ASCII characters. Supply it in the `Authorization: Bearer <token>` header on every
-request. Anyone with the token and access to the listener can close sessions and
+API request. Anyone with the token and access to the listener can close sessions and
 read transcripts. Keep it out of URLs, repository files and logs.
 
 The JSON API listens on `127.0.0.1:8780`. For remote access, forward the port
 through the management SSH connection to the Hub. Browser requests must use the
 same local origin. The CLI and SSH Gateway can run without the dashboard extra.
+
+Open `http://127.0.0.1:8780/` through the tunnel and enter the token. Only the
+page and its three static assets load anonymously. The read-only UI keeps the
+token in page memory. Exiting the panel clears it and leaves SSH sessions alone.
+Visible pages refresh session data every three seconds. Use the refresh button
+to update archives. Opening a TXT fetches its preview on demand.
+
+The browser loads packaged HTML, CSS and ES modules directly. Development checks
+can run separately from the Hub. Node.js and Chromium are optional test tools.
+
+```bash
+python -m pytest -q tests/test_dashboard_api.py
+node --check src/ssh_hub_manager/dashboard/static/app.mjs
+node --test tests/frontend/dashboard.test.mjs
+# Optional on a workstation with Python Playwright and Chromium installed
+python -m pytest -q tests/frontend/browser_check.py
+```
+
+The JavaScript tests use Node.js 18+ built-ins. The browser check routes requests
+to TestClient with isolated fixtures and accepts an optional
+`CHROMIUM_EXECUTABLE` path. It needs no live Gateway or management credentials.
 
 | Method | Path | Result |
 |---|---|---|

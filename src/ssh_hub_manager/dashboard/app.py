@@ -7,12 +7,21 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from ..backends import BackendError
 from ..session_log import LogError
 from .schemas import Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview
 from .service import DashboardService
+
+
+_STATIC = Path(__file__).with_name("static")
+_PUBLIC = {
+    "/": ("index.html", "text/html"),
+    "/static/style.css": ("style.css", "text/css"),
+    "/static/hub.mjs": ("hub.mjs", "text/javascript"),
+    "/static/app.mjs": ("app.mjs", "text/javascript"),
+}
 
 
 def _error(status: int, detail: str) -> JSONResponse:
@@ -37,10 +46,17 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
             response = _error(403, "invalid host")
         elif origins and origins != ["http://" + hosts[0]]:
             response = _error(403, "invalid origin")
+        elif request.method in {"GET", "HEAD"} and request.url.path in _PUBLIC:
+            # Only these fixed assets can bootstrap the token form anonymously.
+            filename, media_type = _PUBLIC[request.url.path]
+            response = FileResponse(_STATIC / filename, media_type=media_type)
         elif len(auth) != 1 or not secrets.compare_digest(auth[0].encode("latin-1"), expected):
             response = _error(401, "management token required")
         else:
             response = await call_next(request)
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+        )
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
