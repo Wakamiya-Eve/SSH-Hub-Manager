@@ -6,6 +6,7 @@ from ..backends import BackendError, create_backend
 from ..config import load_config
 from ..gateway.session_identity import describe_runtime_name, session_id_from_runtime_name
 from ..models import HubConfig
+from .logs import list_archives, read_archive
 
 
 class DashboardService:
@@ -67,3 +68,15 @@ class DashboardService:
             )
             rows.append(row)
         return rows
+
+    def list_logs(self, *, session_id: str | None = None) -> list[dict]:
+        """Resolve history from disk even when no runtime or configuration survives."""
+        rows = []
+        for entry in list_archives(self.config.hub.log_dir):
+            identity = self._identity(entry["runtime_name"])
+            if session_id is None or identity["session_id"] == session_id:
+                rows.append({**entry, **identity})
+        return rows
+
+    def read_log(self, log_id: str) -> dict:
+        return read_archive(self.config.hub.log_dir, log_id)
