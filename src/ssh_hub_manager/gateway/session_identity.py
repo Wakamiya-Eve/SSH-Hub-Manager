@@ -129,6 +129,12 @@ def resolve_session_reference(
     raise SessionIdentityError(f"unknown session reference: {reference}")
 
 
+def session_id_from_runtime_name(runtime_name: str) -> str | None:
+    """Recover a dynamic ID even if its configured session has been removed."""
+    match = _RUNTIME_NAME_PATTERN.fullmatch(runtime_name)
+    return match.group(2) if match else None
+
+
 def describe_runtime_name(
     config: HubConfig, runtime_name: str
 ) -> tuple[str | None, str]:
