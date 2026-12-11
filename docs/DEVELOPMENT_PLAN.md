@@ -14,7 +14,7 @@ The Hub is generic. It does not depend on Armbian, Debian, N2830, QWRT, or any s
 4. **Use Hub-local credentials in phase one.** Target private keys remain on the Hub with strict file permissions. Target host keys are verified using a managed known_hosts file; do not disable host-key checking.
 5. **Reserve a credential-provider interface.** A future Windows Agent Forwarding provider can supply signing operations for outbound SSH without storing target private keys on the Hub. It must not be required for phase-one operation.
 6. **Abstract persistence backend selection.** tmux is the first backend. Select it through configuration and a small backend interface. Other operating-system families may use another supported tool or backend adapter.
-7. **Prefer small components.** Python standard library, OpenSSH, tmux, and systemd are sufficient for the first releases. No database, web UI, message broker, or container platform is planned.
+7. **Prefer small components.** Python standard library, OpenSSH, tmux, and systemd are sufficient for the first releases. SH16 adds an optional local Dashboard for dtach deployments.
 
 ## Milestones
 
@@ -133,7 +133,7 @@ The target list is test data only. Production configuration is operator-owned an
 
 ## Out of scope for initial releases
 
-- Web dashboard or REST API
+- Public or multi-user web management
 - Multi-user enterprise authorization and account provisioning
 - Public-Internet exposure or Internet-facing bastion service
 - Arbitrary SSH command replay after failure
@@ -245,3 +245,7 @@ is automated regression testing and its test code is included; SH14-06 is
 manual MobaXterm acceptance and requires the real Hub/client environment.
 Neither stage defines additional core runtime features.
 SSH authentication, Session Identity and SessionRuntime lifecycle remain unchanged.
+
+## SH16 — Local dtach Dashboard
+
+SH16-01 through SH16-07 implement runtime discovery, archived TXT access, lifecycle operations, the loopback API and browser UI. SH16-08 supplies the optional systemd unit, [deployment and live acceptance steps](SH16_DEPLOYMENT.md) and [technical reference](SH16_DASHBOARD.md). Validate real session recovery and TXT export on the deployed Hub.

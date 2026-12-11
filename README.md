@@ -66,6 +66,8 @@ The active listener uses AsyncSSH to map session, TCP-forwarding and StreamLocal
 
 ## SH-16 optional local Dashboard and API
 
+[Armbian / systemd 部署与实机验收](docs/SH16_DEPLOYMENT.md) · [Dashboard 技术说明](docs/SH16_DASHBOARD.md)
+
 Install with `pip install -e '.[dashboard]'` or use `.[dashboard,dev]` for API tests.
 Run `ssh-hub --config /path/to/config.toml dashboard-serve` as the dtach Hub account.
 Set `SSH_HUB_DASHBOARD_TOKEN` to a random secret of at least 32 printable non-space
@@ -172,7 +174,7 @@ See [docs/DEVELOPMENT_PLAN.md](docs/DEVELOPMENT_PLAN.md) and [docs/ARCHITECTURE.
 - The public example config contains aliases only; it does not publish real private-network addresses, usernames, key paths, or credentials.
 - Hub-local keys and forwarded-agent mode are implemented. Each enabled `hub_local` target requires an explicit private `identity_file` and disables ambient SSH-agent use. Agent targets require a live agent socket and may optionally select a public key file. No automatic private-key migration.
 - Host-key checking is mandatory; setting strict_host_key_checking=false is rejected. Unknown or changed target keys must be verified and added by the operator.
-- No database or dashboard is implemented. SH-13 provides a dedicated AsyncSSH channel gateway; shell, SFTP and Exec remain separate lifecycles, while TCP and StreamLocal forwarding channels are mapped to the target. The legacy sshd ForceCommand listener remains available for rollback.
+- The optional dtach Dashboard reads local runtime state and TXT archives. SH-13 provides a dedicated AsyncSSH channel gateway; shell, SFTP and Exec remain separate lifecycles, while TCP and StreamLocal forwarding channels are mapped to the target. The legacy sshd ForceCommand listener remains available for rollback.
 - SFTP subsystem forwarding remains a mandatory core milestone, not replaced by browsing the Hub filesystem.
 
 ## License

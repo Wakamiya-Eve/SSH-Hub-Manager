@@ -143,3 +143,7 @@ SFTP is associated with the target, not with the shell's current directory or en
 - Do not log secrets, SFTP payloads, or private-key contents.
 - Avoid shell interpolation from untrusted client-controlled values.
 - Do not run the gateway as root unless a narrowly documented OS requirement demands it.
+
+## 9. Local Dashboard (SH16)
+
+The optional loopback FastAPI service shares the dtach account, TOML, runtime state and archive directory with the Gateway. See the [Dashboard technical guide](SH16_DASHBOARD.md) for the API, session identities and close/archive results.
