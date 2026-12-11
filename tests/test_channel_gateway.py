@@ -1,8 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
+import termios
+import time
+from contextlib import ExitStack
 from dataclasses import replace
+from itertools import count
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -705,23 +712,6 @@ def test_session_channel_forced_command_key_is_rejected(configured, tmp_path):
     assert server.session_requested() is False
 
 
-def test_break_request_sends_terminal_break_not_sigint(configured, tmp_path, monkeypatch):
-    _, config, _, _ = configured
-    calls = []
-    monkeypatch.setattr(
-        gateway.termios, "tcsendbreak",
-        lambda fd, duration: calls.append((fd, duration)),
-    )
-    session = gateway.GatewaySSHSession(
-        gateway.GatewaySSHServer(
-            config, "test-default", "hubuser", tmp_path / "Xauthority"
-        )
-    )
-    session._pty_master = 42
-    assert session.break_received(500) is True
-    assert calls == [(42, 0)]
-
-
 def test_restrict_authorized_key_disables_pty_forwarding_agent_and_x11(
     configured, tmp_path
 ):
@@ -874,3 +864,357 @@ def test_same_session_id_resumes_same_runtime_across_listener_addresses(
     assert lan_server.session_identity.runtime_name == (
         easytier_server.session_identity.runtime_name
     )
+
+
+@pytest.fixture
+def sh_b01_server(configured, tmp_path):
+    _, config, _, _ = configured
+    server = gateway.GatewaySSHServer(config, "test-default", "hubuser", tmp_path / "xauth")
+    server.begin_auth("hubuser+shared")
+    return server
+
+
+def _open_test_channel(server, kind, *, pty=False, modes=None):
+    session = server.session_requested()
+    session.connection_made(Mock(
+        get_environment=lambda: {}, get_agent_path=lambda: None,
+        get_x11_display=lambda: None, get_extra_info=lambda name: None,
+    ))
+    if pty:
+        assert session.pty_requested("xterm", (80, 24, 0, 0), modes or {})
+    if kind == "shell":
+        assert session.shell_requested()
+    elif kind == "exec":
+        assert session.exec_requested("test-command")
+    else:
+        assert kind == "sftp" and session.subsystem_requested("sftp")
+    return session
+
+
+# The child stands in for the *Hub dispatcher*. A signal caught by this
+# probe is a local delivery, even if the client's channel otherwise survives.
+# The cooked case retains the PTY modes established by Gateway, as before an
+# attach client enters raw mode. Neither case pretends to run the target sshd.
+_PTY_INPUT_PROBE = r"""
+import os, signal, sys, tty
+def local_interrupt(signum, frame):
+    os.write(1, b'LOCAL-INT\n')
+signal.signal(signal.SIGINT, local_interrupt)
+if sys.argv[1] == 'attached-raw':
+    tty.setraw(0)
+os.write(1, b'READY\n')
+data = bytearray()
+while True:
+    char = os.read(0, 1)
+    if char == b'!' or not char:
+        break
+    data.extend(char)
+os.write(1, b'INPUT=' + data.hex().encode() + b'\n')
+"""
+
+
+@pytest.mark.parametrize("phase", ["before-attach-raw", "attached-raw"])
+@pytest.mark.parametrize("events", [
+    pytest.param((b"\x03",), id="etx-only"),
+    pytest.param(("INT",), id="int-only"),
+    pytest.param((b"\x03", "INT"), id="etx-then-int"),
+    pytest.param(("INT", b"\x03"), id="int-then-etx"),
+    pytest.param((b"\x03", b"\x03"), id="two-keypresses"),
+])
+def test_sh_b01_ctrl_c_destination(sh_b01_server, monkeypatch, phase, events):
+    _check_local_pty_input(sh_b01_server, monkeypatch, phase, events)
+
+
+def test_sh_b01_raw_attach_preserves_terminal_keys_and_paste(sh_b01_server, monkeypatch):
+    events = (b"\x1a\x1c\x04\x0c", b"\x1b[A\x1b[B", b"\x1b[200~",
+              "中文".encode(), b"\x1b[201~")
+    _check_local_pty_input(sh_b01_server, monkeypatch, "attached-raw", events)
+
+
+def _check_local_pty_input(sh_b01_server, monkeypatch, phase, events):
+    async def run():
+        # Disable input echo to keep the output exclusively probe-generated.
+        session = _open_test_channel(
+            sh_b01_server, "shell", pty=True, modes={gateway.asyncssh.PTY_ECHO: 0}
+        )
+        ready = asyncio.Event()
+        output = bytearray()
+
+        def receive(data):
+            output.extend(data)
+            if b"READY\n" in output.replace(b"\r\n", b"\n"):
+                ready.set()
+
+        session.channel.write.side_effect = receive
+        spawn = asyncio.create_subprocess_exec
+
+        async def spawn_probe(*argv, **kwargs):
+            assert "gateway-dispatch" in argv
+            return await spawn(sys.executable, "-c", _PTY_INPUT_PROBE, phase, **kwargs)
+
+        monkeypatch.setattr(gateway.asyncio, "create_subprocess_exec", spawn_probe)
+        session.session_started()
+        try:
+            await asyncio.wait_for(ready.wait(), 5)
+            for event in events:
+                if isinstance(event, bytes):
+                    session.data_received(event, None)
+                else:
+                    session.signal_received(event)
+            # Terminate a canonical input line too, without sending SSH EOF.
+            session.data_received(b"!\n", None)
+            await asyncio.wait_for(asyncio.shield(session._task), 5)
+        finally:
+            if not session._task.done():
+                session.connection_lost(None)
+                await asyncio.gather(session._task, return_exceptions=True)
+
+        lines = bytes(output).splitlines()
+        expected = b"".join(event for event in events if isinstance(event, bytes))
+        assert b"LOCAL-INT" not in lines, (
+            f"{phase}: local dispatcher received SIGINT; probe output {lines!r}"
+        )
+        assert b"INPUT=" + expected.hex().encode() in lines, (
+            f"{phase}: terminal input changed before the downstream client: {lines!r}"
+        )
+        session.channel.exit.assert_called_once_with(0)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("kind", "pty", "payload"), [
+    pytest.param("shell", True, b"\x1a\x1c\x04\x0c\x1b[A\x1b[B", id="terminal-keys"),
+    pytest.param("exec", True, b"\x03\x1a\x04", id="exec-pty"),
+    pytest.param("exec", False, b"\x00\x03\x04\xff", id="exec-pipe"),
+    pytest.param("sftp", False, b"\x00\x00\x00\x05\x01\x00\x00\x00\x03", id="sftp-init"),
+])
+def test_sh_b01_data_then_channel_eof(sh_b01_server, kind, pty, payload):
+    async def run():
+        session = _open_test_channel(sh_b01_server, kind, pty=pty)
+        session._terminate_process = AsyncMock()
+        session._pty_veof = b"\x05"  # Detect a hardcoded Ctrl-D on PTY Exec.
+        writer = FakeWriter()
+        # Data can arrive before the dispatcher has started consuming input.
+        session.data_received(payload[:2], None)
+        session.data_received(payload[2:], None)
+        assert session.eof_received()
+        assert session.eof_received()
+        session.data_received(b"late", None)
+        await asyncio.wait_for(session._pump_input(writer, is_pty=pty), 2)
+        assert writer.data == payload + (b"\x05" if kind == "exec" and pty else b"")
+        assert writer.closed == (not pty)
+        if kind == "shell":
+            session._terminate_process.assert_awaited_once()
+        else:
+            session._terminate_process.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("kind", "pty", "name"), [
+    ("shell", True, "TERM"), ("exec", True, "INT"), ("exec", False, "TERM"),
+    ("sftp", False, "INT"), ("shell", True, "UNKNOWN"),
+])
+def test_sh_b01_protocol_signal_never_targets_local_group(
+    sh_b01_server, monkeypatch, kind, pty, name
+):
+    session = _open_test_channel(sh_b01_server, kind, pty=pty)
+    kill_group = Mock()
+    monkeypatch.setattr(gateway.os, "killpg", kill_group)
+    session.signal_received(name)  # Before spawn
+    session._process = Mock(pid=12345, returncode=None)
+    session.signal_received(name)  # Dispatcher running
+    assert not kill_group.call_args_list, (
+        f"{kind}: SSH {name} targeted a Hub-local process group: {kill_group.call_args_list}"
+    )
+
+
+def test_sh_b01_resize_updates_only_the_addressed_pty(sh_b01_server, monkeypatch):
+    sessions = [_open_test_channel(sh_b01_server, "shell", pty=True) for _ in range(2)]
+
+    with ExitStack() as cleanup:
+        for session in sessions:
+            master, slave = os.openpty()
+            cleanup.callback(os.close, master)
+            cleanup.callback(os.close, slave)
+            session._pty_master = master
+            session._process = Mock(pid=12345)
+        first, second = sessions
+        old_size = termios.tcgetwinsize(second._pty_master)
+        kill_group = Mock()
+        monkeypatch.setattr(gateway.os, "killpg", kill_group)
+        first.terminal_size_changed(132, 44, 0, 0)
+        assert termios.tcgetwinsize(first._pty_master) == (44, 132)
+        assert termios.tcgetwinsize(second._pty_master) == old_size
+        assert not kill_group.called, "resize explicitly signalled the dispatcher group"
+
+
+def test_sh_b01_break_without_downstream_break_support(sh_b01_server, monkeypatch):
+    session = _open_test_channel(sh_b01_server, "shell", pty=True)
+    # Standalone PTY, no target channel or downstream BREAK implementation.
+    master, slave = os.openpty()
+    kill_group = Mock()
+    monkeypatch.setattr(gateway.os, "killpg", kill_group)
+    try:
+        session._pty_master = master
+        accepted = session.break_received(500)
+        kill_group.assert_not_called()
+        assert not accepted, "local PTY success was reported as target BREAK support"
+    finally:
+        os.close(master)
+        os.close(slave)
+
+
+def test_sh_b01_channel_close_leaves_sibling_active(sh_b01_server):
+    async def run():
+        shell = _open_test_channel(sh_b01_server, "shell", pty=True)
+        sftp = _open_test_channel(sh_b01_server, "sftp")
+        shell._process = Mock(returncode=None)
+        detached = asyncio.Event()
+
+        async def cleanup_shell():
+            detached.set()
+
+        shell._terminate_process = cleanup_shell
+        sftp._terminate_process = AsyncMock()
+        shell.connection_lost(None)
+        await asyncio.wait_for(detached.wait(), 2)
+        writer = FakeWriter()
+        sftp.data_received(b"\x00\x03\x04\xff", None)
+        assert sftp.eof_received()
+        await asyncio.wait_for(sftp._pump_input(writer, is_pty=False), 2)
+        assert writer.data == b"\x00\x03\x04\xff"
+        sftp._terminate_process.assert_not_awaited()
+        assert not sh_b01_server._closed
+
+    asyncio.run(run())
+
+
+def test_sh_b01_exec_pipe_flushes_both_outputs_after_eof(sh_b01_server, monkeypatch):
+    async def run():
+        session = _open_test_channel(sh_b01_server, "exec")
+        spawn = asyncio.create_subprocess_exec
+        probe = (
+            "import sys; data = sys.stdin.buffer.read(); "
+            "sys.stdout.buffer.write(data); sys.stderr.buffer.write(b'finished'); sys.exit(17)"
+        )
+
+        async def spawn_probe(*argv, **kwargs):
+            assert "gateway-dispatch" in argv
+            return await spawn(sys.executable, "-c", probe, **kwargs)
+
+        monkeypatch.setattr(gateway.asyncio, "create_subprocess_exec", spawn_probe)
+        session.session_started()
+        payload = b"\x03\x04\x00\xff"
+        session.data_received(payload, None)
+        assert session.eof_received()
+        await asyncio.wait_for(session._task, 5)
+        calls = session.channel.method_calls
+        assert b"".join(c.args[0] for c in calls if c[0] == "write") == payload
+        assert b"".join(c.args[0] for c in calls if c[0] == "write_stderr") == b"finished"
+        session.channel.exit.assert_called_once_with(17)
+        assert calls[-1][0] == "exit"
+
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("SH_B01_LIVE_PORT"), reason="opt-in Windows client trace")
+def test_sh_b01_live_client_trace(monkeypatch):
+    """Use a separate port and real deployment credentials. Run with pytest -s.
+
+    Set SH_B01_LIVE_PORT and optionally SH_B01_SESSION, SH_B01_CONFIG,
+    SH_B01_HOST_KEY, SH_B01_SECONDS. Run as the normal Hub service account.
+    The time limit ends the temporary listener. Remote shell identity/foreground
+    effects are checked in the client; this assertion only verifies observation.
+    """
+    name = os.getenv("SH_B01_SESSION", "n2830-default")
+    config = load_config(Path(os.getenv(
+        "SH_B01_CONFIG", "~/.config/ssh-hub-manager/config.toml"
+    )).expanduser())
+    key = Path(os.getenv(
+        "SH_B01_HOST_KEY", "~/.ssh/ssh-hub-manager/hub_host_ed25519"
+    )).expanduser()
+    port = int(os.environ["SH_B01_LIVE_PORT"])
+    seconds = int(os.getenv("SH_B01_SECONDS", "180"))
+    assert seconds > 0
+    assert port not in {s.listen_port for s in config.sessions.values()}, (
+        "choose a spare diagnostic port distinct from configured Gateway ports"
+    )
+    sessions = dict(config.sessions)
+    sessions[name] = replace(sessions[name], listen_port=port)
+    config = replace(config, sessions=sessions)
+    serial = count(1)
+    start = time.monotonic()
+    observed_interrupt = False
+
+    class TracedSession(gateway.GatewaySSHSession):
+        def __init__(self, server):
+            super().__init__(server)
+            self.trace_id = next(serial)
+
+        def trace(self, event):
+            process = self._process
+            flags = "-"
+            if self._pty_master is not None:
+                try:
+                    flags = str(int(bool(termios.tcgetattr(self._pty_master)[3] & termios.ISIG)))
+                except (OSError, termios.error):
+                    pass
+            print(
+                f"SH-B01 t={time.monotonic()-start:.3f} channel={self.trace_id} "
+                f"kind={self.kind} session={self.gateway.session_identity.session_id} "
+                f"pid={process.pid if process else '-'} local_isig={flags} {event}",
+                flush=True,
+            )
+
+        def session_started(self):
+            self.trace("start")
+            super().session_started()
+
+        def data_received(self, data, datatype):
+            nonlocal observed_interrupt
+            if self.kind == "shell":
+                etx = data.count(b"\x03")
+                if etx:
+                    observed_interrupt = True
+                    self.trace(f"DATA etx={etx}")
+            super().data_received(data, datatype)
+
+        def signal_received(self, name):
+            nonlocal observed_interrupt
+            if self.kind == "shell" and name == "INT":
+                observed_interrupt = True
+            self.trace(f"signal={name!r}")
+            super().signal_received(name)
+
+        def eof_received(self):
+            self.trace("EOF")
+            return super().eof_received()
+
+        def connection_lost(self, exc):
+            self.trace("disconnect")
+            super().connection_lost(exc)
+
+        async def _run(self):
+            try:
+                await super()._run()
+            finally:
+                code = self._process.returncode if self._process else None
+                self.trace(f"dispatcher_done returncode={code}")
+
+    monkeypatch.setattr(gateway, "GatewaySSHSession", TracedSession)
+
+    async def run():
+        print(f"SH-B01 opening {name} on diagnostic port {port} for {seconds}s", flush=True)
+        task = asyncio.create_task(gateway.serve_gateway(config, name, key))
+        try:
+            done, _ = await asyncio.wait({task}, timeout=seconds)
+            if done:
+                await task  # Surface bind/auth configuration errors as test failures.
+                pytest.fail("diagnostic gateway stopped before the observation window ended")
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    assert observed_interrupt, "no Shell ETX or SSH INT observed on the diagnostic port"
