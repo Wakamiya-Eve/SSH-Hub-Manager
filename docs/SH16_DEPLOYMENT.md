@@ -67,7 +67,7 @@ systemctl status --no-pager ssh-hub-dashboard.service
 ss -ltnp 'sport = :8780'
 ```
 
-预期服务为 active，监听 `127.0.0.1:8780`。若升级已有 Dashboard，安装 unit 并 daemon-reload 后用 `systemctl restart ssh-hub-dashboard.service` 加载新代码和配置。以下三个只读请求的预期状态依次为 **200、401、200**。令牌从文件经标准输入交给 curl。
+预期服务为 active，监听 `0.0.0.0:8780`。应用仅接受来自 `192.168.0.0/24`、`192.168.7.0/24`、`10.144.144.0/24` 的客户端连接，Armbian 本机回环也继续可用。若升级已有 Dashboard，安装 unit 并 daemon-reload 后用 `systemctl restart ssh-hub-dashboard.service` 加载新代码和配置。以下三个只读请求的预期状态依次为 **200、401、200**。令牌从文件经标准输入交给 curl。
 
 ```bash
 url=http://127.0.0.1:8780
@@ -77,16 +77,17 @@ sed -n 's/^SSH_HUB_DASHBOARD_TOKEN=/Authorization: Bearer /p' "$token_file" |
     curl -sS --header @- -o /dev/null -w '%{http_code}\n' "$url/api/v1/sessions"
 ```
 
-## 4. Windows 打开页面
+## 4. 局域网直接打开页面
 
-使用平时能登录 **Armbian 本机管理 shell** 的 SSH 账号和地址。目标专用 Gateway 监听端口会把转发连接送往目标机。下面使用 Armbian 管理 sshd 的 22 端口，将示例地址替换为自己的 LAN/VPN 地址或 SSH 配置别名。
+Dashboard 不再要求 Windows 先建立 SSH 隧道。使用能够到达 Armbian 的网络接口 IPv4 地址，直接在浏览器打开：
 
-```powershell
-$HubLogin = 'admin@armbian'
-ssh -N -T -o ExitOnForwardFailure=yes -L 127.0.0.1:18780:127.0.0.1:8780 -p 22 $HubLogin
-```
+- Armbian 在 `192.168.0.0/24` 网络上的地址：`http://<Armbian-IP>:8780/`
+- Armbian 在 `192.168.7.0/24` 网络上的地址：`http://<Armbian-IP>:8780/`
+- Armbian 在 `10.144.144.0/24` 网络上的地址：`http://<Armbian-IP>:8780/`
 
-保留该窗口，浏览器打开 `http://127.0.0.1:18780/`，输入令牌。本地 18780 已占用时可更改命令左侧端口和浏览器地址。关闭隧道按 Ctrl+C。
+这里的 `<Armbian-IP>` 是 Armbian 对应网卡的实际主机 IPv4 地址，不是网段地址。发起访问的客户端源 IP 必须属于上述三个网段之一。浏览器使用数字 IPv4 地址访问，不使用 DNS 主机名；页面打开后输入第 2 步保存的 Dashboard Token。API 仍要求 Bearer Token。
+
+本机验收仍可使用 `http://127.0.0.1:8780/`。若局域网访问失败，检查 Dashboard 是否监听 `0.0.0.0:8780`、客户端实际出站源地址是否落在白名单，以及网络路由/主机防火墙是否允许 TCP 8780。此服务使用 HTTP，不应将 8780 转发到公网。
 
 ## 5. 实机验收记录
 
@@ -107,11 +108,11 @@ ssh -N -T -o ExitOnForwardFailure=yes -L 127.0.0.1:18780:127.0.0.1:8780 -p 22 $H
 | 现象 | 检查 |
 |---|---|
 | 服务启动失败 | `journalctl -u ssh-hub-dashboard.service -b -n 60 --no-pager`。核对 Python extra、EnvironmentFile、令牌格式、端口占用与服务账号执行 deploy-check 的结果。 |
-| 隧道建好但页面打不开 | 先在 Armbian 检查监听地址及本机首页 200，再核对 Windows 转发端口、管理 sshd 地址和其 TCP forwarding 设置。 |
+| 局域网访问失败 | 检查服务监听 `0.0.0.0:8780`、客户端实际源 IP 是否属于三个白名单网段，以及路由/防火墙是否允许 TCP 8780。 |
 | API 返回 401 / 403 | 401 时重新输入当前服务加载的令牌。403 时用隧道对应的 localhost 或 127.0.0.1 地址打开同源页面。 |
 | 列表为空、配置不可创建或无法附着 | 对照 service 的账号、TOML、state_dir 和实际 Gateway 端口。检查目标已启用、hub_local 凭据及已验证的 known_hosts；需要转发 Agent 的模板会显示不可独立创建。 |
 | 已关闭但无 TXT | 查看该实例的日志策略、归档状态、log_dir 的归属及可用磁盘空间。保留 RAW 和现有记录用于检查。 |
 
-单独撤下 Dashboard 使用 `systemctl disable --now ssh-hub-dashboard.service`，随后关闭 Windows 隧道。已有 managed dtach 实例由各自的用户服务持有。需要轮换令牌时，在 root 管理终端生成新的同格式 0600 文件，原子替换 dashboard.env，重启 Dashboard，然后在页面输入新值。
+单独撤下 Dashboard 使用 `systemctl disable --now ssh-hub-dashboard.service`。已有 managed dtach 实例由各自的用户服务持有。需要轮换令牌时，在 root 管理终端生成新的同格式 0600 文件，原子替换 dashboard.env，重启 Dashboard，然后在页面输入新值。
 
 技术约定见 [SH16 Dashboard 技术说明](SH16_DASHBOARD.md)。

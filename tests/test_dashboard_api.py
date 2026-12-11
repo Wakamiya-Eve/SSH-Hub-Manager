@@ -50,7 +50,8 @@ def service(configured):
 
 @pytest.fixture
 def client(service):
-    with TestClient(app.create_app(service, TOKEN), base_url=BASE, headers=AUTH) as http:
+    with TestClient(app.create_app(service, TOKEN), base_url=BASE, headers=AUTH,
+                    client=("127.0.0.1", 12345)) as http:
         yield http
 
 
@@ -124,7 +125,8 @@ def test_only_explicit_actions_and_valid_selectors(client, service):
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong"}])
 def test_all_routes_require_token_even_on_loopback(service, headers):
-    with TestClient(app.create_app(service, TOKEN), base_url=BASE, headers=headers) as http:
+    with TestClient(app.create_app(service, TOKEN), base_url=BASE, headers=headers,
+                        client=("127.0.0.1", 12345)) as http:
         assert http.get(API + "/logs?token=" + TOKEN).status_code == 401
         response = http.post(API + "/sessions", content=b"invalid json")
         assert response.status_code == 401 and response.headers["www-authenticate"] == "Bearer"
@@ -160,7 +162,7 @@ def test_errors_hide_local_details(client, service, error, status):
     assert response.status_code == status and "/private" not in response.text
 
 
-def test_cli_binds_loopback_and_removes_token_from_child_environment(service, monkeypatch):
+def test_cli_binds_all_ipv4_interfaces_and_removes_token_from_child_environment(service, monkeypatch):
     monkeypatch.setattr(DashboardService, "from_config", lambda path: service)
     run = Mock()
     monkeypatch.setattr(app.uvicorn, "run", run)
@@ -170,12 +172,63 @@ def test_cli_binds_loopback_and_removes_token_from_child_environment(service, mo
     monkeypatch.setenv("SSH_HUB_DASHBOARD_TOKEN", TOKEN)
     assert main(["dashboard-serve"]) == 0
     assert "SSH_HUB_DASHBOARD_TOKEN" not in os.environ
-    assert run.call_args.kwargs == dict(host="127.0.0.1", port=8780, workers=1,
+    assert run.call_args.kwargs == dict(host="0.0.0.0", port=8780, workers=1,
                                         proxy_headers=False, access_log=False)
 
 
+
+@pytest.mark.parametrize("remote_ip", [
+    "192.168.0.25",
+    "192.168.7.25",
+    "10.144.144.25",
+])
+def test_allowlisted_lan_clients_can_open_dashboard_and_api(service, remote_ip):
+    host = "192.168.0.10:8780"
+    origin = "http://" + host
+    with TestClient(
+        app.create_app(service, TOKEN),
+        base_url=origin,
+        headers=AUTH,
+        client=(remote_ip, 12345),
+    ) as http:
+        assert http.get("/").status_code == 200
+        response = http.get(API + "/sessions", headers={"Origin": origin})
+        assert response.status_code == 200
+
+
+@pytest.mark.parametrize("remote_ip", [
+    "192.168.1.25",
+    "10.144.145.25",
+    "10.0.0.25",
+    "172.16.0.25",
+    "8.8.8.8",
+])
+def test_clients_outside_allowlist_are_rejected(service, remote_ip):
+    host = "192.168.0.10:8780"
+    with TestClient(
+        app.create_app(service, TOKEN),
+        base_url="http://" + host,
+        headers=AUTH,
+        client=(remote_ip, 12345),
+    ) as http:
+        assert http.get("/").status_code == 403
+        assert http.get(API + "/sessions").status_code == 403
+    assert not service.backend.method_calls
+
+
+def test_lan_clients_must_use_an_ip_literal_host(service):
+    with TestClient(
+        app.create_app(service, TOKEN),
+        base_url="http://192.168.0.10:8780",
+        headers=AUTH,
+        client=("192.168.0.25", 12345),
+    ) as http:
+        assert http.get("/", headers={"Host": "armbian.local:8780"}).status_code == 403
+
+
 def test_bootstrap_assets_only_are_public_on_local_host(service):
-    with TestClient(app.create_app(service, TOKEN), base_url=BASE) as http:
+    with TestClient(app.create_app(service, TOKEN), base_url=BASE,
+                    client=("127.0.0.1", 12345)) as http:
         for path, mime in [("/", "text/html"), ("/static/style.css", "text/css"),
                            ("/static/app.mjs", "text/javascript"), ("/static/hub.mjs", "text/javascript")]:
             response = http.get(path)

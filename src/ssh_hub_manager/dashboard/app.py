@@ -1,8 +1,10 @@
-"""Optional loopback HTTP adapter for DashboardService."""
+"""LAN-restricted HTTP adapter for DashboardService."""
 
+import ipaddress
 import re
 import secrets
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Query, Request
@@ -13,6 +15,67 @@ from ..backends import BackendError
 from ..session_log import LogError
 from .schemas import Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview
 from .service import DashboardService
+
+
+_ALLOWED_CLIENT_NETWORKS = tuple(
+    ipaddress.ip_network(network)
+    for network in (
+        "192.168.0.0/24",
+        "192.168.7.0/24",
+        "10.144.144.0/24",
+    )
+)
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1"}
+
+
+def _client_address(request: Request):
+    if request.client is None:
+        return None
+    try:
+        address = ipaddress.ip_address(request.client.host)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        return address.ipv4_mapped
+    return address
+
+
+def _client_allowed(address) -> bool:
+    return address is not None and (
+        address.is_loopback
+        or (
+            address.version == 4
+            and any(address in network for network in _ALLOWED_CLIENT_NETWORKS)
+        )
+    )
+
+
+def _host_allowed(value: str, *, loopback_client: bool) -> bool:
+    try:
+        authority = urlsplit("//" + value)
+        if (
+            authority.netloc != value
+            or authority.username is not None
+            or authority.password is not None
+            or authority.path
+            or authority.query
+            or authority.fragment
+        ):
+            return False
+        authority.port  # Validate an optional port.
+        hostname = authority.hostname
+    except ValueError:
+        return False
+
+    if hostname is None:
+        return False
+    if hostname.lower() in _LOOPBACK_HOSTS:
+        return loopback_client
+    try:
+        address = ipaddress.ip_address(hostname)
+    except ValueError:
+        return False
+    return address.version == 4
 
 
 _STATIC = Path(__file__).with_name("static")
@@ -37,12 +100,16 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
-        # Local tunnel ports may differ from the server port. A browser Origin,
-        # when present, must match the actual local authority exactly.
+        # Trust the direct TCP peer, not forwarded headers. The dashboard is
+        # reachable from the approved LAN/VPN subnets and from local loopback.
+        client_address = _client_address(request)
+        loopback_client = client_address is not None and client_address.is_loopback
         hosts = request.headers.getlist("host")
         origins = request.headers.getlist("origin")
         auth = request.headers.getlist("authorization")
-        if len(hosts) != 1 or not re.fullmatch(r"(127\.0\.0\.1|localhost)(:[0-9]{1,5})?", hosts[0]):
+        if not _client_allowed(client_address):
+            response = _error(403, "client address not allowed")
+        elif len(hosts) != 1 or not _host_allowed(hosts[0], loopback_client=loopback_client):
             response = _error(403, "invalid host")
         elif origins and origins != ["http://" + hosts[0]]:
             response = _error(403, "invalid origin")
@@ -116,4 +183,4 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
 
 def serve(path: Path, token: str) -> None:
     app = create_app(DashboardService.from_config(path), token)
-    uvicorn.run(app, host="127.0.0.1", port=8780, workers=1, proxy_headers=False, access_log=False)
+    uvicorn.run(app, host="0.0.0.0", port=8780, workers=1, proxy_headers=False, access_log=False)
