@@ -893,7 +893,7 @@ def _open_test_channel(server, kind, *, pty=False, modes=None):
 
 # The child stands in for the *Hub dispatcher*. A signal caught by this
 # probe is a local delivery, even if the client's channel otherwise survives.
-# The cooked case retains the PTY modes established by Gateway, as before an
+# The pre-attach case retains the PTY modes established by Gateway, before an
 # attach client enters raw mode. Neither case pretends to run the target sshd.
 _PTY_INPUT_PROBE = r"""
 import os, signal, sys, tty
@@ -929,6 +929,56 @@ def test_sh_b01_raw_attach_preserves_terminal_keys_and_paste(sh_b01_server, monk
     events = (b"\x1a\x1c\x04\x0c", b"\x1b[A\x1b[B", b"\x1b[200~",
               "中文".encode(), b"\x1b[201~")
     _check_local_pty_input(sh_b01_server, monkeypatch, "attached-raw", events)
+
+
+def test_sh_b02_windterm_interrupts_foreground_job_and_keeps_shell(sh_b01_server, monkeypatch):
+    # Use separate PTYs as the real attach and target do. The second one has
+    # its own line discipline, controlling terminal, Bash and foreground job.
+    relay = "import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))"
+    shell = 'stty -echo; export PS1=B02-prompt HISTFILE=/dev/null; exec bash --norc --noediting -i'
+
+    async def run():
+        session = _open_test_channel(sh_b01_server, "shell", pty=True)
+        output = bytearray()
+        prompt = asyncio.Event()
+        job_ready = asyncio.Event()
+        prompt_returned = asyncio.Event()
+
+        def receive(data):
+            output.extend(data)
+            if b"B02-prompt" in output:
+                prompt.set()
+            if b"JOB_READY" in output:
+                job_ready.set()
+            if output.count(b"B02-prompt") >= 2:
+                prompt_returned.set()
+
+        session.channel.write.side_effect = receive
+        spawn = asyncio.create_subprocess_exec
+
+        async def spawn_relay(*argv, **kwargs):
+            assert "gateway-dispatch" in argv
+            return await spawn(sys.executable, "-c", relay, "bash", "-c", shell, **kwargs)
+
+        monkeypatch.setattr(gateway.asyncio, "create_subprocess_exec", spawn_relay)
+        session.session_started()
+        try:
+            await asyncio.wait_for(prompt.wait(), 5)
+            session.data_received(b"mark=$$; sh -c 'echo JOB_READY; exec sleep 30'\n", None)
+            await asyncio.wait_for(job_ready.wait(), 5)
+            session.signal_received("INT")
+            session.data_received(b"\x03", None)
+            await asyncio.wait_for(prompt_returned.wait(), 5)
+            session.data_received(b"echo JOB_STATUS=$? SAME_SHELL=$(( $$ == mark )); exit 0\n", None)
+            await asyncio.wait_for(asyncio.shield(session._task), 5)
+            assert b"JOB_STATUS=130 SAME_SHELL=1" in output, bytes(output)
+            session.channel.exit.assert_called_once_with(0)
+        finally:
+            if not session._task.done():
+                session.connection_lost(None)
+                await asyncio.gather(session._task, return_exceptions=True)
+
+    asyncio.run(run())
 
 
 def _check_local_pty_input(sh_b01_server, monkeypatch, phase, events):

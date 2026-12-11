@@ -606,6 +606,16 @@ def _apply_terminal_modes(fd: int, modes: dict[int, int]) -> None:
         pass
 
 
+def _prepare_shell_attach_input(fd: int) -> None:
+    """Make only the client-facing PTY input transparent, before the first write."""
+    attrs = termios.tcgetattr(fd)
+    attrs[0] = 0  # No CR translation, stripping, or software flow control.
+    attrs[3] &= ~(termios.ICANON | termios.ISIG | termios.IEXTEN | termios.ECHO | termios.ECHONL)
+    attrs[6][termios.VMIN] = 1
+    attrs[6][termios.VTIME] = 0
+    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+
+
 def _set_terminal_size(fd: int, size: tuple[int, int, int, int]) -> None:
     width, height, pixwidth, pixheight = size
     try:
@@ -711,6 +721,11 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
                     pass
 
     def signal_received(self, signal_name: str) -> None:
+        # A persistent shell's local child owns the attach, not the target
+        # foreground job. Its terminal input already carries the client's ETX.
+        # This backend has no out-of-band signal handle for the target shell.
+        if self.kind == "shell":
+            return
         if self._process is None:
             return
         sig = getattr(signal, f"SIG{signal_name}", None)
@@ -911,6 +926,8 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
                 self._pty_master = master
                 self._tty_name = os.ttyname(slave)
                 _apply_terminal_modes(slave, self.term_modes)
+                if self.kind == "shell":
+                    _prepare_shell_attach_input(slave)
                 try:
                     cc = termios.tcgetattr(slave)[6]
                     self._pty_veof = cc[termios.VEOF]
@@ -978,7 +995,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         except asyncio.CancelledError:
             await self._terminate_process()
             raise
-        except (OSError, asyncio.SubprocessError, asyncssh.Error) as exc:
+        except (OSError, termios.error, asyncio.SubprocessError, asyncssh.Error) as exc:
             if not self._closed:
                 self.channel.write_stderr(
                     f"SSH Hub channel dispatch failed: {exc}\n".encode(
