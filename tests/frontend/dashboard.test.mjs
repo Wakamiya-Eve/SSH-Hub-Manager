@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createApi, filterLogs, refresher, resumeCommands, summarize }
+import { archiveMessage, createApi, filterLogs, refresher, resumeCommands, summarize }
   from '../../src/ssh_hub_manager/dashboard/static/hub.mjs'
 
 test('one snapshot counts clients separately from attached runtimes', () => {
@@ -81,4 +81,47 @@ test('a failed refresh keeps the previous snapshot and the next poll can recover
   assert.equal(errors, 1)
   await refresh()
   assert.equal(displayed, 1)
+})
+
+test('lifecycle requests use the canonical reference and only submit the template name', async () => {
+  const requests = []
+  const api = createApi('private', undefined, async (url, init) => {
+    assert.equal(init.headers.Authorization, 'Bearer private')
+    requests.push([url, init.method ?? 'GET', init.body, init.headers['Content-Type']])
+    return { ok: true, json: async () => ({ runtime_closed: true, archive_status: 'pending' }) }
+  })
+  const id = 'a'.repeat(32)
+  await api.configuredSessions()
+  await api.create('lab')
+  await api.detach('lab+' + id)
+  const result = await api.close('lab+shared')
+  assert.equal(result.archive_status, 'pending')
+  assert.deepEqual(requests, [
+    ['/api/v1/configured-sessions', 'GET', undefined, undefined],
+    ['/api/v1/sessions', 'POST', '{"configured_session":"lab"}', 'application/json'],
+    ['/api/v1/sessions/lab%2B' + id + '/detach', 'POST', undefined, undefined],
+    ['/api/v1/sessions/lab%2Bshared/close', 'POST', undefined, undefined],
+  ])
+})
+
+test('archive feedback distinguishes empty, disabled, pending, incomplete and failed captures', () => {
+  const message = (archive_status, archived_txt_count = null) =>
+    archiveMessage({ runtime_closed: true, archive_status, archived_txt_count })
+  assert.match(message('complete', 0), /完成.*0 个/)
+  assert.match(message('complete', 3), /3 个/)
+  assert.match(message('disabled', 0), /未启用/)
+  assert.match(message('pending'), /稍后刷新/)
+  assert.match(message('incomplete', 2), /不完整.*2 个/)
+  assert.match(message('failed'), /失败/)
+  assert.doesNotMatch(message('unknown'), /完成/)
+})
+
+test('a missing mutation response is never automatically retried', async () => {
+  let calls = 0
+  const api = createApi('private', undefined, async () => {
+    calls++
+    throw Error('response lost')
+  })
+  await assert.rejects(api.create('lab'), /response lost/)
+  assert.equal(calls, 1)
 })

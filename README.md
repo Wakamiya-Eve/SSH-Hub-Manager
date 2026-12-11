@@ -78,10 +78,20 @@ through the management SSH connection to the Hub. Browser requests must use the
 same local origin. The CLI and SSH Gateway can run without the dashboard extra.
 
 Open `http://127.0.0.1:8780/` through the tunnel and enter the token. Only the
-page and its three static assets load anonymously. The read-only UI keeps the
+page and its three static assets load anonymously. The panel keeps the
 token in page memory. Exiting the panel clears it and leaves SSH sessions alone.
-Visible pages refresh session data every three seconds. Use the refresh button
-to update archives. Opening a TXT fetches its preview on demand.
+Visible pages refresh session data every three seconds. Opening a TXT fetches
+its preview on demand. The panel refreshes sessions and archives after each
+operation. Use Refresh All to check delayed exports.
+
+- Create starts a detached runtime from an eligible configured session. Save the
+  returned SSH username or copy a connection command to resume it later.
+- Detach disconnects all attached shell clients and preserves the runtime.
+- Close terminates the shell. The dynamic ID expires. A shared name can start
+  a fresh shell later. Check the archive result even when termination succeeds.
+
+Detach and Close require confirmation. If a response is lost, check the refreshed
+list before trying again. The panel never automatically resubmits a write.
 
 The browser loads packaged HTML, CSS and ES modules directly. Development checks
 can run separately from the Hub. Node.js and Chromium are optional test tools.

@@ -26,7 +26,10 @@
     <section id="dashboard" hidden>
       <div class="line heading">
         <div><h1>会话概览</h1><small id="updated">正在获取会话…</small></div>
-        <div id="toolbar" class="actions"><button id="refresh">刷新全部</button></div>
+        <div id="toolbar" class="actions">
+          <button id="refresh">刷新全部</button>
+          <button id="create" class="primary">＋ 创建连接</button>
+        </div>
       </div>
       <div class="metrics">
         <article><span class="dot green"></span>保活 Runtime<strong id="total">—</strong></article>
@@ -62,7 +65,7 @@
     </section>
   </main>
   <dialog id="detail" aria-labelledby="title">
-    <div class="line"><h2 id="title"></h2><button id="dismiss">关闭</button></div>
+    <div class="line"><h2 id="title"></h2><button id="dismiss">返回</button></div>
     <div id="content"></div>
   </dialog>
   <output id="notice" role="status"></output>

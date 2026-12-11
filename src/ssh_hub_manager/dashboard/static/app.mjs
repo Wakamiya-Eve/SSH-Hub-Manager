@@ -1,4 +1,4 @@
-import { createApi, filterLogs, refresher, resumeCommands, summarize } from './hub.mjs'
+import { archiveMessage, createApi, filterLogs, refresher, resumeCommands, summarize } from './hub.mjs'
 
 const byId = id => document.getElementById(id)
 const dialog = byId('detail')
@@ -84,28 +84,151 @@ function table(id, rows, cells, empty) {
 }
 
 function showDetail(title, ...nodes) {
+  current.confirming = null
   byId('title').textContent = title
   content.replaceChildren(...nodes)
-  dialog.showModal()
+  if (!dialog.open) dialog.showModal()
 }
 
-function showResume(row) {
+function showResume(row, title = '恢复连接') {
   const commands = resumeCommands(row)
-  showDetail('恢复连接', element('small', 'SSH 用户名'), copyable(row.resume_username, '用户名'),
+  showDetail(title, target(row), element('small', '会话标识'), identity(row),
+    element('small', 'SSH 用户名'), copyable(row.resume_username, '用户名'),
     element('small', commands.length ? '按配置地址生成的 SSH 命令' : '此配置未提供监听地址或端口'),
     ...commands.map(command => copyable(command, '命令')))
 }
 
-// The toolbar owns page actions. Keep per-runtime actions here so future
-// mutations can use row.session_ref and refresh the same snapshots.
+// A lost response may follow a successful mutation. Refresh, never replay a POST.
+async function submitAction(send, display) {
+  const state = current
+  if (!state || state.pending) return
+  state.pending = true
+  byId('dismiss').disabled = true
+  showDetail('正在处理', element('p', '正在等待服务返回结果，请勿重复提交。'))
+  try {
+    const result = await send(state.api)
+    if (current === state) display(result)
+  } catch (error) {
+    if (current !== state) return
+    const message = errorMessage(error)
+    if (current === state) showDetail('未能确认操作结果', element('p', message, 'warning'),
+      element('p', '面板会重新查询会话和日志。请核对最新状态后再决定是否重试。'))
+  } finally {
+    if (current === state) {
+      state.pending = false
+      byId('dismiss').disabled = false
+      byId('dismiss').focus()
+      refreshAll()
+    }
+  }
+}
+
+function actionBar(confirm, style) {
+  const actions = element('div', null, 'actions confirm')
+  confirm.className = style
+  actions.append(button('取消', () => dialog.close()), confirm)
+  return actions
+}
+
+async function createDialog() {
+  const state = current
+  const loading = element('p', '正在读取连接配置…')
+  showDetail('创建连接', loading)
+  try {
+    const templates = await state.api.configuredSessions()
+    if (state !== current || !dialog.open || !loading.isConnected) return
+    if (!templates.length) {
+      loading.textContent = '当前没有连接配置。'
+      return
+    }
+    const reasons = { target_disabled: '目标已禁用', unsupported_backend: '后端不支持',
+      requires_forwarded_agent: '需要客户端转发 SSH Agent' }
+    const label = element('label', '选择连接配置')
+    const select = element('select')
+    label.htmlFor = select.id = 'template'
+    const details = element('p')
+    for (const item of templates) {
+      const reason = item.can_create ? '' : ' · ' + (reasons[item.unavailable_reason] || '不可用')
+      const option = new Option(item.configured_session + ' → ' + item.target + reason, item.configured_session)
+      option.disabled = !item.can_create
+      select.add(option)
+    }
+    const create = button('确认创建', () => {
+      const item = templates[select.selectedIndex]
+      if (item?.can_create) {
+        submitAction(api => api.create(item.configured_session), row => showResume(row, '连接已创建'))
+      }
+    })
+    function update() {
+      const item = templates[select.selectedIndex]
+      create.disabled = !item?.can_create
+      details.textContent = create.disabled ? '当前没有可独立创建的配置。' :
+        `监听端口 ${item.listen_port ?? '未配置'} · 日志${item.logging_enabled ? '启用' : '关闭'}。将创建独立会话，初始不附着客户端。`
+    }
+    select.selectedIndex = templates.findIndex(item => item.can_create)
+    select.addEventListener('change', update)
+    update()
+    showDetail('创建连接', label, select, details, actionBar(create, 'primary'))
+  } catch (error) {
+    if (state === current && loading.isConnected) loading.textContent = errorMessage(error)
+  }
+}
+
+function confirmAction(row, close) {
+  if (current.stale) {
+    showDetail('需要刷新会话', element('p', '上次会话查询失败。请在刷新成功后重新选择。'))
+    current.refreshSessions()
+    return
+  }
+  const consequence = close
+    ? '将断开全部客户端并终止目标 Shell。当前终端现场无法恢复。' +
+      (row.mode === 'shared' ? '再次连接 +shared 可创建新的共享实例。' : '原 Session ID 将失效。') +
+      (row.logging_enabled ? '关闭后会检查日志归档结果。' : '本会话未启用日志。')
+    : '将断开此会话的全部客户端。目标 Shell 和终端现场继续保留，可使用原用户名恢复。'
+  const confirm = button(close ? '确认关闭会话' : '确认断开全部客户端', () => {
+    if (current.confirming !== row) return
+    if (close) {
+      submitAction(api => api.close(row.session_ref), result => {
+        const warning = !['complete', 'disabled'].includes(result.archive_status)
+        showDetail(result.runtime_closed ? '会话已关闭' : '未确认会话关闭',
+          element('code', result.session_ref), element('p', archiveMessage(result), warning ? 'warning' : ''))
+      })
+    } else {
+      submitAction(api => api.detach(row.session_ref), result => {
+        showDetail('会话仍在保活', element('code', result.session_ref),
+          element('p', result.attached_clients ? `当前仍有 ${result.attached_clients} 个客户端附着，请核对最新状态。` :
+            '全部客户端已断开，可使用原用户名恢复。'))
+      })
+    }
+  })
+  showDetail(close ? '关闭会话（Close）' : '断开客户端（Detach）',
+    target(row), element('code', row.session_ref),
+    element('p', `最近一次查询有 ${row.attached_clients} 个客户端附着。`),
+    element('p', consequence, close ? 'warning' : ''), actionBar(confirm, close ? 'danger' : 'primary'))
+  current.confirming = row
+}
+
 function runtimeActions(row) {
   const actions = element('div', null, 'actions')
   if (row.resume_username) actions.append(button('恢复信息', () => showResume(row)))
-  else actions.textContent = '—'
+  if (row.session_ref && row.mode !== 'unmapped') {
+    const detach = button('断开客户端', () => confirmAction(row, false))
+    detach.disabled = row.attached_clients === 0
+    const close = button('关闭会话', () => confirmAction(row, true))
+    close.className = 'destructive'
+    actions.append(detach, close)
+  }
+  if (!actions.childElementCount) actions.textContent = '—'
   return actions
 }
 
 function renderSessions(state, rows) {
+  state.stale = false
+  const selected = state.confirming
+  if (dialog.open && selected && !rows.some(row =>
+    row.session_ref === selected.session_ref && row.attached_clients === selected.attached_clients)) {
+    showDetail('会话状态已变化', element('p', '请返回列表，核对当前会话和客户端数量后重新选择。'))
+  }
   byId('sessions-error').textContent = ''
   byId('updated').textContent = '会话更新于 ' + clock() + ' · 每 3 秒刷新'
   // Preserve keyboard focus and text selection when the snapshot is unchanged.
@@ -171,6 +294,10 @@ function login(token) {
   function onError(id) {
     return error => {
       if (current !== state) return
+      if (id === 'sessions-error') {
+        state.stale = true
+        if (dialog.open && state.confirming) showDetail('会话状态未知', element('p', '请在刷新成功后重新选择。'))
+      }
       const message = errorMessage(error)
       if (current === state) byId(id).textContent = message + '。已有数据可能过期。'
     }
@@ -200,6 +327,7 @@ function logout(message = '') {
     current.controller.abort()
     current = null
   }
+  byId('dismiss').disabled = false
   dialog.close()
   content.replaceChildren()
   for (const id of ['sessions', 'attached', 'logs', 'sessions-error', 'logs-error', 'notice']) {
@@ -222,10 +350,16 @@ byId('login').addEventListener('submit', event => {
   if (token && !current) login(token)
 })
 byId('logout').addEventListener('click', () => logout())
+byId('create').addEventListener('click', createDialog)
 byId('refresh').addEventListener('click', refreshAll)
 byId('filter').addEventListener('input', renderLogs)
 byId('dismiss').addEventListener('click', () => dialog.close())
-dialog.addEventListener('close', () => { if (!dialog.open) content.replaceChildren() })
+dialog.addEventListener('cancel', event => { if (current?.pending) event.preventDefault() })
+dialog.addEventListener('close', () => {
+  if (dialog.open) return
+  if (current) current.confirming = null
+  content.replaceChildren()
+})
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) current?.refreshSessions(false)
 })

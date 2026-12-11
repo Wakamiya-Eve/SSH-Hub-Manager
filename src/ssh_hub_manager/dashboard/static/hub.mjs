@@ -1,5 +1,4 @@
 // Keep URL construction, credentials and error handling in one place.
-// Additional actions can pass method/body to request without changing the views.
 export function createApi(token, signal, send = fetch) {
   async function request(path, options = {}) {
     const response = await send('/api/v1/' + path, {
@@ -8,7 +7,8 @@ export function createApi(token, signal, send = fetch) {
     })
     if (!response.ok) {
       const messages = { 401: '令牌无效，请重新输入', 403: '访问被拒绝，请检查本地访问地址',
-        404: '记录已不存在，请刷新', 409: '会话状态已变化或查询失败', 503: '本地资源暂不可用' }
+        404: '记录已不存在，请刷新', 409: '会话状态已变化或操作未完成',
+        422: '请检查会话引用或配置是否可用', 503: '本地资源暂不可用' }
       throw Object.assign(new Error(messages[response.status] || '请求失败（HTTP ' + response.status + '）'),
                           { status: response.status })
     }
@@ -16,6 +16,13 @@ export function createApi(token, signal, send = fetch) {
   }
   return {
     sessions: () => request('sessions'),
+    configuredSessions: () => request('configured-sessions'),
+    create: configured_session => request('sessions', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ configured_session }),
+    }),
+    detach: ref => request('sessions/' + encodeURIComponent(ref) + '/detach', { method: 'POST' }),
+    close: ref => request('sessions/' + encodeURIComponent(ref) + '/close', { method: 'POST' }),
     logs: () => request('logs'),
     preview: id => request('logs/' + encodeURIComponent(id)),
   }
@@ -55,5 +62,17 @@ export function refresher(load, render, report) {
     } finally {
       busy = false
     }
+  }
+}
+
+export function archiveMessage(result) {
+  const count = result.archived_txt_count
+  const files = count == null ? '' : `本次记录有 ${count} 个归档 TXT。`
+  switch (result.archive_status) {
+    case 'complete': return '日志收尾完成。' + files
+    case 'disabled': return '该会话未启用日志记录。'
+    case 'pending': return '记录进程仍在收尾。请稍后刷新全部，检查归档日志。'
+    case 'incomplete': return '记录过程未正常结束，日志可能不完整。' + files
+    default: return '日志归档失败或无法确认，请检查原始记录和磁盘状态。'
   }
 }
