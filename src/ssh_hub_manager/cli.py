@@ -229,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
                 session = config.sessions[configured_name]
                 state = live.get(runtime_name)
                 target = config.targets[session.target]
-                print(f"{reference} target={session.target} enabled={target.enabled} "
+                print(f"{reference} target={session.target} enabled={session.enabled and target.enabled} "
                       f"port={session.listen_port or '-'} runtime={runtime_name} "
                       f"present={state is not None} "
                       f"attached={state.attached_clients if state else 0} logging={session.logging}")

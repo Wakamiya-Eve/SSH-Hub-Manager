@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import os
 import sys
+from contextlib import ExitStack
 from typing import Mapping
 
 from ..backends import BackendError, create_backend
 from ..backends.base import validate_session_name
+from ..config import load_config
+from ..config_store import config_lock
 from ..models import HubConfig, Session
 from ..profiles import build_profile_command
 from ..transport import build_target_command
@@ -25,6 +28,8 @@ def resolve_session(config: HubConfig, name: str) -> Session:
     session = config.sessions.get(name)
     if session is None:
         raise GatewayError(f"unknown session: {name}")
+    if not session.enabled:
+        raise GatewayError("session is disabled")
     if not config.targets[session.target].enabled:
         raise GatewayError("session target is disabled")
     if session.backend != config.session_backend.kind:
@@ -63,6 +68,16 @@ def open_session(
     CREATE and SHARED may create a missing runtime. RESUME is strict: it must
     attach to an existing runtime and must never silently replace a lost shell.
     """
+    with ExitStack() as guard:
+        if config.session_backend.kind == "dtach":
+            guard.enter_context(config_lock(config.source_path))
+            config = load_config(config.source_path)
+        return _open_guarded(config, name, runtime_name, session_mode, session_id,
+                             backend_factory, environ, guard)
+
+
+def _open_guarded(config, name, runtime_name, session_mode, session_id,
+                  backend_factory, environ, guard):
     session = resolve_session(config, name)
     runtime_name = session.name if runtime_name is None else runtime_name
     if session_mode not in {"create", "resume", "shared"}:
@@ -118,6 +133,7 @@ def open_session(
 
     log = shell_log_spec(config, session)
     if session_mode == "resume":
+        guard.close()
         return backend.coordinator.attach_existing_session(runtime_name)
 
     announce = None
@@ -143,8 +159,13 @@ def open_session(
     # CREATE reuses its transport identity for additional shell channels;
     # SHARED preserves the legacy configured runtime. The identity banner is
     # emitted only after the Runtime and SH14 restore source are ready.
+    def ready():
+        guard.close()  # Do not hold the configuration lock across blocking attach.
+        if announce is not None:
+            announce()
+
     return backend.coordinator.open_session(
-        runtime_name, launch, log_spec=log, on_ready=announce
+        runtime_name, launch, log_spec=log, on_ready=ready
     )
 
 

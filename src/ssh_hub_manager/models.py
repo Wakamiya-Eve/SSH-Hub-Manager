@@ -70,6 +70,7 @@ class Session:
     init_profile: str | None = None
     logging: bool = True
     listen_port: int | None = None
+    enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)

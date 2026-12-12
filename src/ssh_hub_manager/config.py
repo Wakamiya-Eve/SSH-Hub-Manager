@@ -313,7 +313,7 @@ def parse_config(data: bytes, config_path: Path) -> HubConfig:
     for name, value in sessions_raw.items():
         where = f"sessions.{name}"
         session_raw = _table(value, where)
-        _keys(session_raw, {"target", "backend", "init_profile", "logging", "listen_port"}, where)
+        _keys(session_raw, {"target", "backend", "init_profile", "logging", "listen_port", "enabled"}, where)
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", name):
             raise ConfigError(f"{where} must use a safe 1-64 character session name")
         target_name = _string(session_raw, "target", where)
@@ -339,6 +339,7 @@ def parse_config(data: bytes, config_path: Path) -> HubConfig:
             backend=session_backend,
             init_profile=init_profile,
             logging=_boolean(session_raw, "logging", where, True),
+            enabled=_boolean(session_raw, "enabled", where, True),
             listen_port=listen_port,
         )
 

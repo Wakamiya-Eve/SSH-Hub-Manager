@@ -5,10 +5,12 @@ import pwd
 import secrets
 import time
 from pathlib import Path
+from contextlib import nullcontext
+from functools import wraps
 
 from ..backends import BackendError, SessionState, create_backend
 from ..config import ConfigError, load_config
-from ..config_store import Snapshot, read
+from ..config_store import Snapshot, config_lock, read
 from ..gateway.session_identity import (
     describe_runtime_name, resolve_session_reference, runtime_name_for_session_id,
     session_id_from_runtime_name, validate_runtime_namespaces,
@@ -21,6 +23,8 @@ from .logs import list_archives, read_archive
 
 def _creation_blocker(config: HubConfig, session: Session) -> str | None:
     target = config.targets[session.target]
+    if not session.enabled:
+        return "session_disabled"
     if not target.enabled:
         return "target_disabled"
     if session.backend != "dtach" or config.session_backend.kind != "dtach":
@@ -39,8 +43,7 @@ class ConfigurationView:
 
     @staticmethod
     def _session(session: Session) -> dict:
-        # Until SH17-02, the legacy schema has no per-session disable flag.
-        return dict(name=session.name, target=session.target, enabled=True,
+        return dict(name=session.name, target=session.target, enabled=session.enabled,
                     backend=session.backend, listen_port=session.listen_port,
                     logging=session.logging, init_profile=session.init_profile)
 
@@ -84,8 +87,24 @@ class ConfigurationView:
         )
 
 
+def _current(*, creating=False):
+    """Give each operation its own immutable view, even during concurrent commits."""
+    def decorate(method):
+        @wraps(method)
+        def call(self, *args, **kwargs):
+            if self.path is None:
+                return method(self, *args, **kwargs)
+            guard = config_lock(self.path) if creating else nullcontext()
+            with guard:
+                snapshot = self.snapshot()
+                return method(DashboardService(snapshot.config, self.backend), *args, **kwargs)
+        return call
+    return decorate
+
+
 class DashboardService:
-    def __init__(self, config: HubConfig, backend):
+    def __init__(self, config: HubConfig, backend, *, path: Path | None = None):
+        self.path = path
         self.config = config
         self.backend = backend
 
@@ -97,15 +116,23 @@ class DashboardService:
         return cls(config, create_backend(
             config.session_backend, config.hub.state_dir,
             require_running=config.hub.require_backend_service,
-        ))
+        ), path=path.expanduser().absolute())
 
     def configurations(self) -> ConfigurationView:
         """Read the configured file only. No backend or target probes."""
+        return ConfigurationView(self.snapshot())
+
+    def snapshot(self) -> Snapshot:
         try:
-            return ConfigurationView(read(self.config.source_path))
+            snapshot = read(self.path or self.config.source_path)
+            if self.path is not None and (snapshot.config.hub != self.config.hub or
+                                          snapshot.config.session_backend != self.config.session_backend):
+                raise OSError("backend settings changed, restart required")
+            return snapshot
         except (ConfigError, OSError, RuntimeError) as exc:
             raise OSError("configuration unavailable") from exc
 
+    @_current()
     def list_configured_sessions(self) -> list[dict]:
         """Report policy eligibility only. A configured port may have no listener."""
         rows = []
@@ -145,10 +172,12 @@ class DashboardService:
         )
         return row
 
+    @_current()
     def list_sessions(self) -> list[dict]:
         """One snapshot for both views. Liveness refers to the local runtime."""
         return [self._live_row(state) for state in self.backend.list_sessions()]
 
+    @_current(creating=True)
     def create_session(self, configured_session: str) -> dict:
         """Start a fresh dynamic shell without attaching the management process."""
         session = self.config.sessions.get(configured_session)
@@ -180,6 +209,7 @@ class DashboardService:
             raise LookupError("runtime is no longer running")
         return self.config.sessions[configured], name
 
+    @_current()
     def detach_session(self, ref: str) -> dict:
         _, name = self._live_reference(ref)
         self.backend.detach(name)
@@ -188,6 +218,7 @@ class DashboardService:
             raise BackendError("runtime exited during detach")
         return self._live_row(state)
 
+    @_current()
     def close_and_archive(self, ref: str, *, timeout: float = 5.0) -> dict:
         """Stop the runtime first. Report transcript failures separately."""
         session, name = self._live_reference(ref)
@@ -226,6 +257,7 @@ class DashboardService:
             return result
         return result
 
+    @_current()
     def list_logs(self, *, session_id: str | None = None) -> list[dict]:
         """Resolve history from disk even when no runtime or configuration survives."""
         rows = []
@@ -235,5 +267,6 @@ class DashboardService:
                 rows.append({**entry, **identity})
         return rows
 
+    @_current()
     def read_log(self, log_id: str) -> dict:
         return read_archive(self.config.hub.log_dir, log_id)

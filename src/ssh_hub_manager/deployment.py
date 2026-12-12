@@ -195,7 +195,7 @@ def render_bundle(config, *, user, host_key, sshd_path="/usr/sbin/sshd", python_
 
     enabled_sessions = [
         name for name, session in sorted(config.sessions.items())
-        if session.listen_port is not None and config.targets[session.target].enabled
+        if session.enabled and session.listen_port is not None and config.targets[session.target].enabled
     ]
     if not enabled_sessions:
         raise GatewayError("no enabled sessions with listener ports")

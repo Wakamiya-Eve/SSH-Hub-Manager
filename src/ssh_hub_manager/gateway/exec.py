@@ -34,6 +34,8 @@ def relay_exec(
     session = config.sessions.get(name)
     if session is None:
         raise SSHTransportError(f"unknown session: {name}")
+    if not session.enabled:
+        raise SSHTransportError("session is disabled")
     target = config.targets.get(session.target)
     if target is None:
         raise SSHTransportError("session target is unavailable")
