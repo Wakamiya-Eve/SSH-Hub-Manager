@@ -5,12 +5,13 @@ import os
 import sys
 import termios
 import time
-from contextlib import ExitStack
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
+import asyncssh
 import pytest
 
 from ssh_hub_manager.config import load_config
@@ -1140,32 +1141,224 @@ def test_sh_b01_channel_close_leaves_sibling_active(sh_b01_server):
     asyncio.run(run())
 
 
-def test_sh_b01_exec_pipe_flushes_both_outputs_after_eof(sh_b01_server, monkeypatch):
+@asynccontextmanager
+async def _exec_hops(configured, target_server, *, trust_target=True, sftp_factory=None):
+    """Real client -> Gateway -> target with distinct keys and pinned target host."""
+    path, config, identity, known_hosts = configured
+    target_host, hub_host, login, target_key = [
+        asyncssh.generate_private_key("ssh-ed25519") for _ in range(4)
+    ]
+    identity.write_bytes(target_key.export_private_key())
+    identity.chmod(0o600)
+    auth = config.client_auth.authorized_keys_file
+    auth.write_bytes(login.export_public_key())
+    target_auth = identity.with_name("target_authorized")
+    target_auth.write_bytes(target_key.export_public_key())
+    async with AsyncExitStack() as stack:
+        target = await stack.enter_async_context(asyncssh.listen(
+            "127.0.0.1", 0, server_factory=target_server, server_host_keys=[target_host],
+            authorized_client_keys=str(target_auth), encoding=None, line_editor=False,
+            rdns_lookup=False, sftp_factory=sftp_factory,
+        ))
+        # The SFTP OpenSSH dispatcher also reads this config in a subprocess.
+        path.write_text(path.read_text().replace('host = "192.0.2.10"', 'host = "127.0.0.1"')
+                        .replace("port = 22\n", f"port = {target.get_port()}\n"))
+        config = load_config(path)
+        host = config.targets["test"]
+        key = target_host if trust_target else hub_host
+        known_hosts.write_bytes(f"[127.0.0.1]:{host.port} ".encode() + key.export_public_key())
+        hub = await stack.enter_async_context(asyncssh.listen(
+            "127.0.0.1", 0, server_host_keys=[hub_host], authorized_client_keys=str(auth),
+            server_factory=lambda: gateway.GatewaySSHServer(
+                config, "test-default", "hubuser", identity.with_name("Xauthority")
+            ), encoding=None, line_editor=False, rdns_lookup=False,
+        ))
+        yield await stack.enter_async_context(asyncssh.connect(
+            "127.0.0.1", port=hub.get_port(), username="hubuser+shared", client_keys=[login],
+            known_hosts=([hub_host.convert_to_public()], [], []), config=None, encoding=None,
+        ))
+
+
+def test_sh_b01_exec_pipe_flushes_both_outputs_after_eof(configured):
+    class Target(asyncssh.SSHServerSession):
+        def connection_made(self, chan):
+            self.chan = chan
+            self.input = bytearray()
+
+        def exec_requested(self, command):
+            return command == "test-command 'literal $quoted'"
+
+        def data_received(self, data, datatype):
+            self.input.extend(data)
+
+        def eof_received(self):
+            self.chan.write(bytes(self.input))
+            self.chan.write_stderr(b"finished")
+            self.chan.exit(17)
+            return True
+
+    class Server(asyncssh.SSHServer):
+        def session_requested(self):
+            return Target()
+
+    async def run():
+        async with _exec_hops(configured, Server) as client:
+            payload = b"\x03\x04\x00\xff" * 786432
+            proc = await client.create_process("test-command 'literal $quoted'")
+            stdout, stderr = await proc.communicate(payload)
+            assert (stdout, stderr, proc.exit_status) == (payload, b"finished", 17)
+
+    asyncio.run(asyncio.wait_for(run(), 15))
+
+
+def test_sh_b03_exec_pty_controls_after_stdin_eof_and_sibling_isolation(configured):
+    events = []
+
+    class Target(asyncssh.SSHServerSession):
+        def connection_made(self, chan):
+            self.chan = chan
+
+        def pty_requested(self, term, size, modes):
+            events.append(("pty", term, size, modes))
+            return True
+
+        def exec_requested(self, command):
+            self.command = command
+            return True
+
+        def eof_received(self):
+            self.chan.write(b"stdin ended\n")
+            return True
+
+        def terminal_size_changed(self, *size):
+            events.append(("resize", size))
+
+        def break_received(self, msec):
+            events.append(("break", msec))
+            return True
+
+        def signal_received(self, name):
+            events.append((self.command, name))
+            if name == "TERM":
+                self.chan.exit_with_signal(name, False, "target stopped", "en-US")
+
+        def data_received(self, data, datatype):
+            if self.command == "controlled":
+                events.append(("data", data))
+            else:
+                self.chan.write(data)
+
+    class Server(asyncssh.SSHServer):
+        def session_requested(self):
+            return Target()
+
+    async def run():
+        async with _exec_hops(configured, Server) as client:
+            modes = {asyncssh.PTY_VINTR: 3, asyncssh.PTY_ECHO: 0}
+            async with client.create_process("sibling") as sibling:
+                proc = await client.create_process(
+                    "controlled", term_type="xterm", term_size=(80, 24), term_modes=modes
+                )
+                # No downstream readiness barrier: exercise ordered setup buffering.
+                proc.stdin.write(b"first")
+                proc.send_signal("USR1")
+                proc.stdin.write(b"second")
+                proc.stdin.write_eof()
+                assert await proc.stdout.readline() == b"stdin ended\n"
+                proc.change_terminal_size(110, 45, 3, 4)
+                proc.send_break(725)
+                proc.send_signal("TERM")
+                await proc.wait_closed()
+                assert proc.exit_signal == ("TERM", False, "target stopped", "en-US")
+                sibling.stdin.write(b"still open\n")
+                assert await sibling.stdout.readline() == b"still open\n"
+            assert events == [
+                ("pty", "xterm", (80, 24, 0, 0), modes),
+                ("data", b"first"), ("controlled", "USR1"), ("data", b"second"),
+                ("resize", (110, 45, 3, 4)), ("break", 725), ("controlled", "TERM"),
+            ]
+
+    asyncio.run(asyncio.wait_for(run(), 15))
+
+
+def test_sh_b03_sftp_signal_and_close_are_channel_scoped(configured, tmp_path):
+    root = tmp_path / "files"
+    root.mkdir()
+    payload = b"\x00\xff\x03\x04" * 2048
+
+    async def run():
+        async with _exec_hops(
+            configured, asyncssh.SSHServer,
+            sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=str(root)),
+        ) as client:
+            async with client.start_sftp_client() as sibling:
+                async with client.create_process(subsystem="sftp") as transfer:
+                    transfer.send_signal("INT")
+                    # Binary INIT(version=3); require a valid VERSION reply.
+                    transfer.stdin.write(bytes.fromhex("00000005 01 00000003"))
+                    length = int.from_bytes(await transfer.stdout.readexactly(4), "big")
+                    reply = await transfer.stdout.readexactly(length)
+                    assert reply[:5] == bytes.fromhex("02 00000003")
+                async with sibling.open("probe.bin", "wb") as file:
+                    await file.write(payload)
+                async with sibling.open("probe.bin", "rb") as file:
+                    assert await file.read() == payload
+
+    asyncio.run(asyncio.wait_for(run(), 20))
+
+
+def test_sh_b03_exec_agent_selection_fails_closed(sh_b01_server, monkeypatch, tmp_path):
+    selector = tmp_path / "selector.pub"
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    selector.write_bytes(key.export_public_key())
+    agent = AsyncMock()
+    agent.__aenter__.return_value = agent
+    agent.get_keys.return_value = []
+    monkeypatch.setattr(gateway, "build_target_connection_options", lambda *a, **kw: {
+        "agent_path": "/test/agent", "agent_identities": [str(selector)],
+    })
+    monkeypatch.setattr(asyncssh, "connect_agent", Mock(return_value=agent))
+    connect = Mock(side_effect=AssertionError("unexpected disk key fallback"))
+    monkeypatch.setattr(asyncssh, "connect", connect)
+
     async def run():
         session = _open_test_channel(sh_b01_server, "exec")
-        spawn = asyncio.create_subprocess_exec
-        probe = (
-            "import sys; data = sys.stdin.buffer.read(); "
-            "sys.stdout.buffer.write(data); sys.stderr.buffer.write(b'finished'); sys.exit(17)"
-        )
-
-        async def spawn_probe(*argv, **kwargs):
-            assert "gateway-dispatch" in argv
-            return await spawn(sys.executable, "-c", probe, **kwargs)
-
-        monkeypatch.setattr(gateway.asyncio, "create_subprocess_exec", spawn_probe)
         session.session_started()
-        payload = b"\x03\x04\x00\xff"
-        session.data_received(payload, None)
-        assert session.eof_received()
-        await asyncio.wait_for(session._task, 5)
-        calls = session.channel.method_calls
-        assert b"".join(c.args[0] for c in calls if c[0] == "write") == payload
-        assert b"".join(c.args[0] for c in calls if c[0] == "write_stderr") == b"finished"
-        session.channel.exit.assert_called_once_with(17)
-        assert calls[-1][0] == "exit"
+        await session._task
+        session.channel.exit.assert_called_once_with(255)
+        agent.get_keys.assert_awaited_once_with([key.public_data])
+        connect.assert_not_called()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize(("command", "display"), [
+    ("", None), ("ssh-hub-agent-refresh-v1", None), (gateway.SFTP_COMMAND, None),
+    ("xterm", "localhost:10.0"),
+])
+def test_sh_b03_reserved_and_x11_exec_keep_dispatcher(sh_b01_server, command, display):
+    async def run():
+        session = sh_b01_server.session_requested()
+        session.connection_made(Mock(get_x11_display=lambda: display))
+        assert session.exec_requested(command)
+        session._run = AsyncMock()
+        session.session_started()
+        await session._task
+        session._run.assert_awaited_once()
+        assert session._exec is None
+
+    asyncio.run(run())
+
+
+def test_sh_b03_exec_refuses_untrusted_target(configured):
+    async def run():
+        async with _exec_hops(configured, asyncssh.SSHServer, trust_target=False) as client:
+            result = await client.run("true")
+            assert result.exit_status == 255
+            assert b"Host key" in result.stderr
+            assert not client.is_closed()
+
+    asyncio.run(asyncio.wait_for(run(), 15))
 
 
 @pytest.mark.skipif(not os.getenv("SH_B01_LIVE_PORT"), reason="opt-in Windows client trace")

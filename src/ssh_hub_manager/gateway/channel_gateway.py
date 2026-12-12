@@ -1,14 +1,15 @@
 """AsyncSSH protocol gateway for native SSH channel semantics.
 
-The Hub terminates the frontend SSH transport. Session channels are dispatched
-through the existing fixed gateway entrypoint; forwarding channels are mapped
-to an independently authenticated SSH connection to the configured target.
+The Hub terminates the frontend SSH transport. Ordinary exec requests use a
+target-side session channel. Shell, SFTP and Hub control commands retain the
+fixed dispatcher. Forwarding channels use a separate target connection.
 Persistent PTY ownership remains in SessionCoordinator/SessionRuntime.
 """
 
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 import fnmatch
 import fcntl
 import ipaddress
@@ -26,13 +27,14 @@ from typing import Any
 
 import asyncssh
 
-from ..agent import select_agent, uses_agent
+from ..agent import AGENT_REFRESH_COMMAND, select_agent, uses_agent
 from ..credentials import (
     CredentialProviderError,
     create_credential_provider,
 )
 from ..models import HubConfig
 from ..transport import SSHTransportError, validate_known_hosts_file
+from .exec_channel import ExecChannel
 from .shell import GatewayError, resolve_session
 from .sftp import SFTP_COMMAND
 from .session_identity import (
@@ -629,13 +631,14 @@ def _set_terminal_size(fd: int, size: tuple[int, int, int, int]) -> None:
 
 
 class GatewaySSHSession(asyncssh.SSHServerSession):
-    """Byte-preserving session-channel bridge to the fixed gateway dispatcher."""
+    """Route frontend session operations to the owning dispatcher or target channel."""
 
     def __init__(self, gateway: GatewaySSHServer):
         self.gateway = gateway
         self.channel: Any = None
         self.kind: str | None = None
         self.command: str | None = None
+        self._exec: ExecChannel | None = None
         self.term_type: str | None = None
         self.term_size = (80, 24, 0, 0)
         self.term_modes: dict[int, int] = {}
@@ -678,6 +681,8 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         return self._pty
 
     def exec_requested(self, command: str) -> bool:
+        if "\x00" in command:
+            return False
         self.kind = "exec"
         self.command = command
         return True
@@ -689,10 +694,65 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         return True
 
     def session_started(self) -> None:
-        self._task = asyncio.create_task(self._run())
+        # The refresh verb and the OpenSSH subsystem marker are fixed dispatcher
+        # commands. Preserve the legacy empty-command OpenSSH behavior as well.
+        # OpenSSH -X generates untrusted X11 authorization. AsyncSSH's X11
+        # forwarding alone cannot enforce that policy for an allocated display.
+        if (self.kind == "exec" and self.command not in ("", AGENT_REFRESH_COMMAND, SFTP_COMMAND)
+                and not self.channel.get_x11_display()):
+            self._exec = ExecChannel(self.channel)
+            self._task = asyncio.create_task(self._run_exec(self._exec, self.term_size))
+        else:
+            self._task = asyncio.create_task(self._run())
+
+    async def _run_exec(
+        self, relay: ExecChannel, initial_size: tuple[int, int, int, int],
+    ) -> None:
+        try:
+            restricted = (self.gateway.connection is not None and
+                          _key_is_restricted(self.gateway.connection))
+            if restricted and uses_agent(self.gateway.config, self.gateway.session_name):
+                raise GatewayError("forwarded agent use is disabled by frontend key restrictions")
+            # Key validation can probe a forwarded agent via ssh-add. Keep that
+            # work off the event loop serving other frontend channels.
+            options = await asyncio.to_thread(
+                build_target_connection_options, self.gateway.config, self.gateway.session_name,
+                frontend_agent_socket=None if restricted else self.channel.get_agent_path(),
+            )
+            env = {k: v for k, v in self.channel.get_environment().items()
+                   if k == "LANG" or k.startswith("LC_")}
+            async with AsyncExitStack() as stack:
+                if options["agent_path"]:
+                    # AsyncSSH interprets client_keys=[] as loading default disk keys.
+                    # Supply only live agent keypairs for this authentication attempt.
+                    agent = await stack.enter_async_context(
+                        asyncssh.connect_agent(options["agent_path"])
+                    )
+                    identities = options["agent_identities"]
+                    allowed = [asyncssh.read_public_key(p).public_data for p in identities or ()]
+                    keys = await agent.get_keys(allowed)
+                    if not keys:
+                        raise GatewayError("forwarded agent has no matching identities")
+                    options.update(client_keys=keys, agent_path=None)
+                connection = await stack.enter_async_context(asyncssh.connect(**options))
+                if relay.closed:
+                    return
+                chan, _ = await connection.create_session(
+                    lambda: relay, self.command, encoding=None, env=env,
+                    request_pty="force" if self._pty else False, term_type=self.term_type,
+                    term_size=initial_size, term_modes=self.term_modes,
+                )
+                await chan.wait_closed()
+        except (GatewayError, OSError, ValueError, asyncssh.Error) as exc:
+            if not self._closed:
+                self.channel.write_stderr(f"SSH Hub target exec failed: {exc}\n".encode())
+                self.channel.exit(255)
 
     def data_received(self, data: bytes, datatype: int | None) -> None:
         if self._closed or self._eof:
+            return
+        if self._exec is not None:
+            self._exec.write(data)
             return
         self._input.put_nowait(data)
         self._queued_bytes += len(data)
@@ -703,7 +763,10 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
     def eof_received(self) -> bool:
         if not self._eof:
             self._eof = True
-            self._input.put_nowait(None)
+            if self._exec is not None:
+                self._exec.write_eof()
+            else:
+                self._input.put_nowait(None)
         # Keep the channel half-open so output and the final exit status can
         # still flow after client stdin EOF.
         return True
@@ -712,46 +775,33 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         self, width: int, height: int, pixwidth: int, pixheight: int
     ) -> None:
         self.term_size = (width, height, pixwidth, pixheight)
-        if self._pty_master is not None:
+        if self._exec is not None and self._pty:
+            self._exec.resize(self.term_size)
+        elif self._pty_master is not None:
+            # TIOCSWINSZ already notifies the foreground group of this PTY.
             _set_terminal_size(self._pty_master, self.term_size)
-            if self._process is not None:
-                try:
-                    os.killpg(self._process.pid, signal.SIGWINCH)
-                except ProcessLookupError:
-                    pass
 
     def signal_received(self, signal_name: str) -> None:
-        # A persistent shell's local child owns the attach, not the target
-        # foreground job. Its terminal input already carries the client's ETX.
-        # This backend has no out-of-band signal handle for the target shell.
-        if self.kind == "shell":
-            return
-        if self._process is None:
-            return
-        sig = getattr(signal, f"SIG{signal_name}", None)
-        if sig is not None:
-            try:
-                os.killpg(self._process.pid, sig)
-            except ProcessLookupError:
-                pass
+        if self._exec is not None:
+            self._exec.signal(signal_name)
 
     def break_received(self, msec: int) -> bool:
-        if self._pty_master is None:
-            return False
-        try:
-            termios.tcsendbreak(self._pty_master, 0)
-        except (OSError, termios.error):
-            return False
-        return True
+        return self._pty and self._exec is not None and self._exec.send_break(msec)
 
     def pause_writing(self) -> None:
         self._writable.clear()
+        if self._exec is not None:
+            self._exec.set_output_paused(True)
 
     def resume_writing(self) -> None:
         self._writable.set()
+        if self._exec is not None:
+            self._exec.set_output_paused(False)
 
     def connection_lost(self, exc: Exception | None) -> None:
         self._closed = True
+        if self._exec is not None:
+            self._exec.closed = True
         self._writable.set()
         if self._task is not None and not self._task.done():
             self._task.cancel()

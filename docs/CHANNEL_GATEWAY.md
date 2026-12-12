@@ -15,7 +15,7 @@ The protocol gateway is independent of the persistence backend. It does not sele
 | Frontend SSH request | Hub behavior | Target-side behavior |
 |---|---|---|
 | session + shell + PTY | Fixed gateway dispatcher attaches to the existing persistent session | Existing downstream OpenSSH shell remains owned by the selected SessionRuntime |
-| session + exec | Preserve the exact command string and inbound PTY decision | Existing SH-10 OpenSSH exec relay |
+| session + exec | Forward the command string, PTY request, terminal modes, stdin and channel controls | Dedicated AsyncSSH target session for ordinary Exec. Exec with an allocated X11 display retains OpenSSH `-X`. Empty commands and reserved dispatcher verbs keep their existing handlers |
 | session + subsystem "sftp" | Binary-clean, non-PTY dispatcher path | Existing SH-05 OpenSSH SFTP subsystem relay |
 | Legacy SCP exec (scp -O) | Forward as ordinary Exec | Target's own scp implementation |
 | Modern SCP | SFTP subsystem | Target's SFTP subsystem |
@@ -69,6 +69,8 @@ configured Session names remain separate Runtime namespaces.
 - The target-side SSH connection for forwarding channels is created lazily and cached for the lifetime of that inbound frontend connection.
 - When the frontend transport closes, the target connection and any target-side remote listeners are closed. If the target-side forwarding transport dies unexpectedly, the gateway closes the frontend transport rather than leaving remote-forward state appearing healthy. A persistent shell is not terminated: the session runtime remains the PTY owner and a later frontend connection can attach again.
 - SFTP and Exec remain one-shot channels and do not create or attach a persistent session.
+- Ordinary Exec forwards SSH signals, PTY window changes and timed BREAK requests on the target command's own channel. SSH EOF half-closes stdin, including for PTY Exec. Output and exit-status or exit-signal can still return. A forwarded BREAK acknowledges dispatch only. Target support determines its effect.
+- A persistent Shell forwards control bytes to its terminal. SSH EOF or channel loss detaches the frontend. Its local attach PTY receives window changes through the kernel. Shell, SFTP and legacy dispatcher paths ignore explicit SSH signals and decline BREAK because they have no downstream control handle.
 - The existing forwarded-agent reference remains a session-scoped credential-provider facility. No private key is copied to the Hub.
 
 ## Deliberate compatibility boundaries
