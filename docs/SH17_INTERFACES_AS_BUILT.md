@@ -1,0 +1,59 @@
+# SH17 · 配置接口与模块实录
+
+[功能与验收](SH17_CONFIGURATION_AS_BUILT.md) · [开发前契约](https://github.com/Wakamiya-Eve/SSH-Hub-Manager/blob/dc7950e531c91de8898d9fe387d0aba92201d18f/docs/SH17_INTERFACES.md) · 代码基线 `0337c64`
+
+## HTTP 读写
+
+路径相对 `/api/v1/configurations`。沿用来源网段、Host、同源、Bearer 和 no-store。仅模板摘要允许 HTTP，其余要求 HTTPS。GET 无请求体，成功 200。读写成功均返回强 ETag，值为带双引号的原始 TOML 字节 SHA-256 小写十六进制。写入时原样传入 `If-Match`，不接受通配符、弱版本或多值。
+
+| GET 路径 | JSON 响应 |
+|---|---|
+| `/sessions` | 数组。每项为下例 session 加 `target_enabled:bool`、`can_create:bool`、`unavailable_reason:string|null` |
+| `/sessions/{name}` | 下例。旧模板 listen_port 可为 null。无初始化时 profile 与 init_profile 都为 null |
+| `/targets`、`/targets/{name}` | 下例 target 数组或单项。known_hosts_source 为 global 或 target，省略文件路径与私钥 |
+| `/init-profiles`、`/init-profiles/{name}` | 下例 profile 数组或单项。cwd 可空，used_by 含停用模板 |
+
+```json
+{
+  "session":{"name":"lab-dev","target":"lab","enabled":true,"backend":"dtach","listen_port":2203,"logging":true,"init_profile":"work"},
+  "target":{"name":"lab","enabled":true,"host":"lab.example","user":"ops","port":22,"connect_timeout":8,"credential_provider":"hub_local","provider_kind":"hub_local","has_identity":true,"known_hosts_source":"global","strict_host_key_checking":true,"used_by":["lab-dev"]},
+  "profile":{"name":"work","cwd":"~/src","environment":{"MODE":"dev"},"commands":["pwd"],"used_by":["lab-dev"]},
+  "listen_hosts":["127.0.0.1"],"can_create":true,"unavailable_reason":null
+}
+```
+
+创建限制按顺序取 `session_disabled`、`target_disabled`、`unsupported_backend`、`requires_forwarded_agent`，允许时为 null。旧 `POST /api/v1/sessions` 仍接收 `{"configured_session":"lab-dev"}` 并创建 Runtime。
+
+| 写入路径 | JSON 输入与约束 |
+|---|---|
+| `POST /sessions` | `{"name":"lab-dev","target":"lab","enabled":true,"logging":true,"init_profile":"work","listen_port":null}`。六项必填，引用现有目标。Profile 可为 null，端口 null 自动分配。继承 dtach |
+| `PATCH /sessions/{name}` | enabled、logging、listen_port、init_profile 的非空子集。仅 init_profile 可传 null 解除关联。改端口与切换启用状态分开提交。复制并改引独占请求 `{"copy_profile":{"name":"fork","cwd":null,"environment":{},"commands":[]}}` |
+| `PATCH /targets/{name}` | `{"enabled":false}` 或 host、user、port 的非空子集。换址限已停用的 hub_local。启用 hub_local 要求候选预检返回 connected |
+| `PUT /init-profiles/{name}` | `{"cwd":null,"environment":{},"commands":["pwd"],"confirm_users":["lab-dev"]}`。完整替换，确认名单须与当前引用完全一致，新增传空数组 |
+| `DELETE /sessions/{name}`、`/targets/{name}`、`/init-profiles/{name}` | 无正文。模板需有效停用、无存活实例，配置了端口时还要通过单元状态与绑定检查。其余资源须零引用 |
+
+新名匹配 `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`。Profile 名保留 none。拒绝额外字段和隐式类型转换。SSH 端口 1–65535，监听 1024–65535。PATCH 省略字段保持。POST 和 PUT 新增返回 201，其余成功返回 200，格式如下。
+
+```json
+{"name":"lab-dev","actions":[{"session":"lab-dev","action":"enable","listen_port":2203},{"session":"lab-dev","action":"verify","listen_port":2203}]}
+```
+
+actions 可空，实际产生 enable、disable、verify，restart 仅保留在枚举中。删除有端口的模板返回旧端口的 disable 提醒。停用状态下新增返回空数组，按 name 重读详情取得分配端口。错误示例 `{"detail":"live_runtime"}`。401/403 鉴权或来源限制，404 缺资源，428 缺版本，412 版本不符，409 状态冲突（含 name_reserved、port_busy、in_use、gateway_running），422 非法请求，503 本机状态或写入不可确认。先重读再处理，不自动重发。
+
+## 模块输入与输出
+
+```python
+# config_store.py
+def read(path: Path) -> Snapshot: ...  # config: HubConfig, revision: str（不含引号）
+def commit(path: Path, expected: str, change: Change) -> CommitResult: ...
+
+# dashboard/edits.py
+def save(path: Path, expected: str, edit: Edit) -> CommitResult: ...
+# Edit(name, body, backend).apply(document, config) -> Mutation(name, actions, created)
+# body = TemplateCreate | SessionPatch | TargetPatch | ProfilePut | Delete
+# CommitResult(snapshot, mutation)
+```
+
+- **路由与存储**　hub.mjs 持版本头，app.mjs 和 editor.mjs 管理确认及草稿。app.py、schemas.py 校验后调用 save。目标预检在锁外。commit 持 .lock 排他锁，复核版本、引用与实例，tomlkit 修改文档，临时文件经 load_config 和 validate_runtime_namespaces 校验，再备份、同步、原子替换并重读正式路径。
+- **创建与部署**　`_allocate_port(config, requested: int | None) -> int` 检查全部模板和地址。与原计划相比，仅占用冲突跳到下一端口，地址不可用时直接失败，避免在失效网卡上反复尝试。Gateway、CLI 和 Dashboard 在配置共享锁内重读后创建，阻塞附着前释放。常驻 Gateway 复用下游前重查策略。部署筛选要求模板和目标启用且有端口。
+- **实例与归档**　`record_policy(name: str, logging: bool, tap_id: str | None) -> None` 在创建锁内记录策略。原计划的三字段归档映射简化为 TOML `[retired_sessions]` 下的 `模板名 = "目标名"`，前缀由模板名重算。仅日志列表调用 `describe_runtime_name(config, runtime_name, archive=True) -> (模板名或 None, 引用)`。退役名与动态哈希前缀禁止复用，原日志读取路径和 log_id 保持不变。
