@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from ..backends import BackendError
 from ..config_store import Conflict, StaleRevision
 from ..session_log import LogError
-from .edits import Edit, save
+from .edits import Delete, Edit, save
 from .schemas import (
     Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview,
     ProfileView, SessionDetail, SessionView, TargetView,
@@ -230,6 +230,22 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
         response.headers["ETag"] = f'"{result.snapshot.revision}"'
         response.status_code = 201 if result.mutation.created else 200
         return dict(name=result.mutation.name, actions=result.mutation.actions)
+
+    async def empty_body(request: Request):
+        if await request.body():
+            raise HTTPException(status_code=422, detail="unexpected_body")
+
+    @app.delete(config_root + "/sessions/{name}", response_model=EditResult, dependencies=[Depends(empty_body)])
+    def delete_session(request: Request, response: Response, name: str):
+        return change(request, response, name, Delete("sessions"))
+
+    @app.delete(config_root + "/targets/{name}", response_model=EditResult, dependencies=[Depends(empty_body)])
+    def delete_target(request: Request, response: Response, name: str):
+        return change(request, response, name, Delete("targets"))
+
+    @app.delete(config_root + "/init-profiles/{name}", response_model=EditResult, dependencies=[Depends(empty_body)])
+    def delete_profile(request: Request, response: Response, name: str):
+        return change(request, response, name, Delete("init_profiles"))
 
     @app.patch(config_root + "/sessions/{name}", response_model=EditResult)
     def edit_session(request: Request, response: Response, name: str, body: SessionPatch):

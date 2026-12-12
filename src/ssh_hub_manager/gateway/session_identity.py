@@ -44,14 +44,14 @@ def runtime_name_for_session_id(configured_session: str, session_id: str) -> str
 def validate_runtime_namespaces(config: HubConfig) -> None:
     """Reject truncated namespace-hash collisions within one Hub configuration."""
     owners: dict[str, str] = {}
-    for configured_session in config.sessions:
+    for configured_session in (*config.sessions, *config.retired_sessions):
         if _RUNTIME_NAME_PATTERN.fullmatch(configured_session):
             raise SessionIdentityError(
                 f"configured Session name is reserved for dynamic Runtime names: {configured_session!r}"
             )
         prefix = _runtime_prefix(configured_session)
         previous = owners.get(prefix)
-        if previous is not None and previous != configured_session:
+        if previous is not None:
             raise SessionIdentityError(
                 "configured Session runtime namespace collision: "
                 f"{previous!r} and {configured_session!r}"
@@ -136,18 +136,19 @@ def session_id_from_runtime_name(runtime_name: str) -> str | None:
 
 
 def describe_runtime_name(
-    config: HubConfig, runtime_name: str
+    config: HubConfig, runtime_name: str, *, archive: bool = False
 ) -> tuple[str | None, str]:
-    """Map a live runtime name back to its configured session and CLI alias."""
+    """Retired names are attribution only, never live or resumable identities."""
     validate_runtime_namespaces(config)
-    if runtime_name in config.sessions:
+    names = (*config.sessions, *config.retired_sessions) if archive else config.sessions
+    if runtime_name in names:
         return runtime_name, f"{runtime_name}+shared"
 
     match = _RUNTIME_NAME_PATTERN.fullmatch(runtime_name)
     if match:
         prefix = f"g-{match.group(1)}-"
         session_id = match.group(2)
-        matches = [name for name in config.sessions if _runtime_prefix(name) == prefix]
+        matches = [name for name in names if _runtime_prefix(name) == prefix]
         if len(matches) == 1:
             name = matches[0]
             return name, f"{name}+{session_id}"

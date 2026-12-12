@@ -180,3 +180,116 @@ def test_preflight_cannot_publish_over_a_concurrent_edit(site, monkeypatch):
     assert write(http, TARGET, {"enabled": True}).status_code == 412
     assert not load_config(path).targets["test"].enabled
     assert "interim revision" in path.read_text()
+
+
+def remove(http, url, tag=None):
+    tag = tag or http.get(ROOT + "/sessions").headers["etag"]
+    return http.delete(url, headers={"If-Match": tag})
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_retirement_blocks_live_and_preserves_archives(site, dynamic):
+    from ssh_hub_manager.gateway.session_identity import SessionIdentityError, resolve_session_reference
+    from ssh_hub_manager.session_log import LogSpec, new_instance, rotate, write_chunk
+
+    http, path, backend = site
+    other = ROOT + "/sessions/other"
+    sid = "d" * 32
+    runtime = runtime_name_for_session_id("other", sid) if dynamic else "other"
+    ref = "other+" + (sid if dynamic else "shared")
+    config = load_config(path)
+    spec = LogSpec(config.hub.log_dir, config.log_settings)
+    directory = new_instance(spec, runtime)
+    write_chunk(directory, b"archived output\n", spec.settings)
+    rotate(directory)
+    logs = "/api/v1/logs"
+    entry, = http.get(logs).json()
+    assert remove(http, other).json()["detail"] == "disable_first"
+    tag = write(http, other, {"enabled": False}).headers["etag"]
+    backend.list_sessions.return_value = [SessionState(runtime, 0)]
+    old = path.read_bytes()
+    assert remove(http, other).json()["detail"] == "live_runtime"
+    assert path.read_bytes() == old
+    backend.list_sessions.return_value = []
+    result = remove(http, other, tag)
+    assert result.status_code == 200 and result.headers["etag"] != tag
+    assert remove(http, other, tag).status_code == 412
+    assert remove(http, other).status_code == http.get(other).status_code == 404
+    after = load_config(path)
+    assert after.retired_sessions == {"other": "test"}
+    assert "other" not in after.sessions
+    with pytest.raises(SessionIdentityError):
+        resolve_session_reference(after, ref)
+    assert http.get(logs, params={"session_id": sid} if dynamic else {}).json() == [entry]
+    assert entry["session_ref"] == ref
+    assert "archived output" in http.get(logs + "/" + entry["log_id"]).json()["text"]
+    backend.list_sessions.return_value = [SessionState(runtime, 0)]
+    assert http.get("/api/v1/sessions").json()[0]["mode"] == "unmapped"
+
+
+def test_delete_guards_and_no_cascade(site, monkeypatch):
+    http, path, backend = site
+    cfg = load_config(path)
+    key = cfg.targets["test"].identity_file
+    known = cfg.known_hosts_file
+    assert http.request("DELETE", TARGET, json={}).status_code == 422
+    assert http.delete("http://127.0.0.1:8780" + TARGET).status_code == 403
+    write(http, TARGET, {"enabled": False})
+    old = path.read_bytes()
+    for url in [TARGET, PROFILE]:
+        assert remove(http, url).json()["detail"] == "in_use"
+    run = Mock(return_value=SimpleNamespace(stdout="active", returncode=0))
+    monkeypatch.setattr(edits.subprocess, "run", run)
+    assert remove(http, SESSION).json()["detail"] == "gateway_running"
+    run.return_value.returncode = 1
+    assert remove(http, SESSION).status_code == 503
+    assert old == path.read_bytes()
+    run.return_value = SimpleNamespace(stdout="inactive", returncode=0)
+    monkeypatch.setattr(edits, "_port_free", Mock(side_effect=edits.Conflict("port_busy")))
+    assert remove(http, SESSION).json()["detail"] == "port_busy"
+    edits._port_free.side_effect = None
+    assert remove(http, SESSION).json()["actions"] == [
+        {"session": "test-default", "action": "disable", "listen_port": 2222}]
+    assert remove(http, ROOT + "/sessions/other").status_code == 200
+    for url in [TARGET, PROFILE]:
+        assert http.get(url).json()["used_by"] == []
+        assert remove(http, url).status_code == 200
+        assert remove(http, url).status_code == 404
+    assert key.exists() and known.exists()
+    assert load_config(path).retired_sessions == {"other": "test", "test-default": "test"}
+    backend.terminate.assert_not_called()
+
+
+def test_delete_serializes_against_runtime_creation(site):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    http, path, backend = site
+    other = ROOT + "/sessions/other"
+    service = DashboardService(load_config(path), backend, path=path)
+    write(http, other, {"enabled": False})
+    checking, release, started = Event(), Event(), Event()
+
+    def check():
+        checking.set()
+        assert release.wait(5)
+        return []
+
+    def create():
+        started.set()
+        service.create_session("other")
+
+    backend.list_sessions.side_effect = check
+    with ThreadPoolExecutor(2) as pool:
+        deletion = pool.submit(remove, http, other)
+        assert checking.wait(5)
+        creation = pool.submit(create)
+        try:
+            assert started.wait(5)
+            assert not creation.done()
+        finally:
+            release.set()
+        assert deletion.result().status_code == 200
+        with pytest.raises(ValueError, match="unknown configured session"):
+            creation.result()
+    backend.coordinator.ensure_session.assert_not_called()

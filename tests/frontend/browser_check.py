@@ -366,5 +366,23 @@ commands = ["first", "second"]
         page.wait_for_selector(".editor [role=alert]:has-text('配置已变化')")
         assert not page.get_by_label("启用目标").is_checked()
         assert load_config(path).targets["test"].enabled
+        page.click("#dismiss")
+        page.click("#refresh-config")
+        page.locator("#templates button").last.click()
+        page.get_by_text("编辑模板", exact=True).click()
+        page.get_by_label("启用模板").uncheck()
+        page.get_by_text("保存修改").click()
+        page.get_by_text("重新查看详情").click()
+        page.get_by_text("删除模板", exact=True).click()
+        page.get_by_text("确认删除", exact=True).click()
+        page.wait_for_selector("#title:has-text('已删除模板')")
+        assert load_config(path).retired_sessions == {"other": "test"}
+        page.click("#dismiss")
+        page.click("#resources")
+        assert page.get_by_text("删除目标", exact=True).is_disabled()
+        page.locator("button:enabled", has_text="删除初始化配置").click()
+        page.get_by_text("确认删除", exact=True).click()
+        page.wait_for_selector("#title:has-text('已删除初始化配置')")
+        assert set(load_config(path).init_profiles) == {"own"}
         assert not errors
         browser.close()

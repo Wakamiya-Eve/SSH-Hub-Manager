@@ -70,7 +70,10 @@
     <section id="configurations" hidden>
       <div class="line heading">
         <div><h1>连接配置</h1><small>展示配置文件中的启动策略，不检测主机或端口是否在线。</small></div>
-        <button id="refresh-config">刷新配置</button>
+        <div class="actions">
+          <button id="resources" hidden>目标与初始化配置</button>
+          <button id="refresh-config">刷新配置</button>
+        </div>
       </div>
       <p id="https-hint" hidden>当前使用 HTTP，仅显示摘要。请通过已配置的 HTTPS 面板查看详情和编辑配置。</p>
       <p id="config-error" role="alert"></p>

@@ -84,13 +84,20 @@ def _actions(session: Session, enabled: bool, live: set[str]) -> list[Action]:
 
 
 @dataclass(frozen=True)
+class Delete:
+    table: str
+
+
+@dataclass(frozen=True)
 class Edit:
     name: str
-    body: SessionPatch | TargetPatch | ProfilePut
+    body: SessionPatch | TargetPatch | ProfilePut | Delete
     backend: SessionBackend
 
     def apply(self, document, config: HubConfig) -> Mutation:
         body = self.body
+        if isinstance(body, Delete):
+            return self._delete(document, config, body.table)
         if isinstance(body, ProfilePut):
             users = [s.name for s in config.sessions.values() if s.init_profile == self.name]
             if sorted(body.confirm_users) != sorted(users):
@@ -100,6 +107,31 @@ class Edit:
         if isinstance(body, SessionPatch):
             return self._session(document, config, body)
         return self._target(document, config, body)
+
+    def _delete(self, doc, config, table: str) -> Mutation:
+        name = self.name
+        if table not in {"sessions", "targets", "init_profiles"} or name not in doc.get(table, {}):
+            raise LookupError("unknown configuration")
+        actions = ()
+        if table == "sessions":
+            session = config.sessions[name]
+            if session.enabled and config.targets[session.target].enabled:
+                raise Conflict("disable_first")
+            live = _live(config, self.backend)
+            if name in live:
+                raise Conflict("live_runtime")
+            _require_stopped(config, session)
+            # Keep archive ownership and remove policy in the same atomic replacement.
+            if "retired_sessions" not in doc:
+                doc["retired_sessions"] = tomlkit.table()
+            doc["retired_sessions"][name] = session.target
+            actions = tuple(_actions(session, False, live))
+        else:
+            field = "target" if table == "targets" else "init_profile"
+            if any(getattr(s, field) == name for s in config.sessions.values()):
+                raise Conflict("in_use")
+        del doc[table][name]
+        return Mutation(name, actions)
 
     def _session(self, doc, config, body: SessionPatch) -> Mutation:
         session = config.sessions[self.name]

@@ -13,7 +13,7 @@ export function createApi(token, signal, send = fetch) {
       if (versioned && response.status === 409) {
         const reasons = {
           live_runtime: '仍有存活终端，请先关闭相关实例',
-          disable_first: '请先停用相关模板或目标，再单独修改地址或端口',
+          disable_first: '请先停用相关模板或目标', in_use: '仍有模板引用，请先解除引用',
           separate_activation: '请分开保存启停和端口修改',
           port_busy: '端口已被占用或分配', gateway_running: '请由管理员先停止相关 Gateway 服务',
           profile_exists: '初始化配置名称已存在', profile_users_changed: '引用模板已变化，请重新核对',
@@ -33,6 +33,15 @@ export function createApi(token, signal, send = fetch) {
     sessions: () => request('sessions'),
     configurations: () => request('configurations/sessions', {}, true),
     configuration: name => request('configurations/sessions/' + encodeURIComponent(name), {}, true),
+    targets: () => request('configurations/targets', {}, true),
+    remove: (resource, name, etag) => {
+      if (!['sessions', 'targets', 'init-profiles'].includes(resource) || !etag) {
+        throw new Error('Invalid configuration request')
+      }
+      return request('configurations/' + resource + '/' + encodeURIComponent(name), {
+        method: 'DELETE', headers: { 'If-Match': etag },
+      }, true)
+    },
     profiles: () => request('configurations/init-profiles', {}, true),
     edit: (resource, name, etag, fields) => {
       if (!['sessions', 'targets', 'init-profiles'].includes(resource) || !etag) {

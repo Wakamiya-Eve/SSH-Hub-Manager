@@ -148,7 +148,8 @@ def test_configuration_auth_origin_and_methods(templates):
             for method in ("POST", "PATCH", "PUT", "DELETE"):
                 edit = (method == "PATCH" and suffix in {"/sessions/plain", "/targets/lab"}) or (
                     method == "PUT" and suffix == "/init-profiles/dev")
-                assert http.request(method, url).status_code == (422 if edit else 405)
+                delete = method == "DELETE" and suffix.count("/") == 2
+                assert http.request(method, url).status_code == (428 if delete else 422 if edit else 405)
         for resource in ("sessions", "targets", "init-profiles"):
             assert http.get(ROOT + "/" + resource + "/absent").status_code == 404
     with client(application, peer="192.0.2.10") as http:

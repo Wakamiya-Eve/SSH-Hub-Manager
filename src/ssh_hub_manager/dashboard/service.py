@@ -145,14 +145,15 @@ class DashboardService:
             ))
         return rows
 
-    def _identity(self, name: str) -> dict:
-        configured, ref = describe_runtime_name(self.config, name)
-        session = self.config.sessions.get(configured) if configured else None
+    def _identity(self, name: str, *, archive: bool = False) -> dict:
+        configured, ref = describe_runtime_name(self.config, name, archive=archive)
+        session = self.config.sessions.get(configured)
+        target = session.target if session else self.config.retired_sessions.get(configured)
         shared = configured == name
         return dict(
-            runtime_name=name, session_ref=ref if session else None,
-            configured_session=configured, target=session.target if session else None,
-            mode="shared" if shared else ("dynamic" if session else "unmapped"),
+            runtime_name=name, session_ref=ref if configured else None,
+            configured_session=configured, target=target,
+            mode="shared" if shared else ("dynamic" if configured else "unmapped"),
             session_id=None if shared else session_id_from_runtime_name(name),
         )
 
@@ -270,7 +271,7 @@ class DashboardService:
         """Resolve history from disk even when no runtime or configuration survives."""
         rows = []
         for entry in list_archives(self.config.hub.log_dir):
-            identity = self._identity(entry["runtime_name"])
+            identity = self._identity(entry["runtime_name"], archive=True)
             if session_id is None or identity["session_id"] == session_id:
                 rows.append({**entry, **identity})
         return rows

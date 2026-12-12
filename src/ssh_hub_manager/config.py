@@ -26,7 +26,7 @@ class ConfigError(ValueError):
 
 
 _TOP_LEVEL_KEYS = {
-    "hub", "client_auth", "session_backend", "credentials", "targets", "sessions", "init_profiles", "logging"
+    "retired_sessions", "hub", "client_auth", "session_backend", "credentials", "targets", "sessions", "init_profiles", "logging"
 }
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _USER_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*\$?$")
@@ -343,7 +343,13 @@ def parse_config(data: bytes, config_path: Path) -> HubConfig:
             listen_port=listen_port,
         )
 
-    return HubConfig(
+    retired = _table(raw.get("retired_sessions"), "retired_sessions")
+    for name, target in retired.items():
+        if (not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", name)
+                or not isinstance(target, str) or not target.strip() or "\x00" in target):
+            raise ConfigError("invalid retired session")
+
+    config = HubConfig(
         source_path=config_path,
         hub=hub,
         client_auth=client_auth,
@@ -355,4 +361,12 @@ def parse_config(data: bytes, config_path: Path) -> HubConfig:
         sessions=sessions,
         init_profiles=profiles,
         log_settings=log_settings,
+        retired_sessions=retired,
     )
+    if retired:
+        from .gateway.session_identity import SessionIdentityError, validate_runtime_namespaces
+        try:
+            validate_runtime_namespaces(config)
+        except SessionIdentityError as exc:
+            raise ConfigError("conflicting retired session namespace") from exc
+    return config

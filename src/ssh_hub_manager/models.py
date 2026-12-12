@@ -93,3 +93,4 @@ class HubConfig:
     sessions: Mapping[str, Session]
     init_profiles: Mapping[str, InitProfile]
     log_settings: LogSettings = field(default_factory=LogSettings)
+    retired_sessions: Mapping[str, str] = field(default_factory=dict)

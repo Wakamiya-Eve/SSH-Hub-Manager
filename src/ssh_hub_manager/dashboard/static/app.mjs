@@ -119,6 +119,7 @@ async function submitAction(send, display) {
       byId('dismiss').disabled = false
       byId('dismiss').focus()
       refreshAll()
+      if (!byId('configurations').hidden) state.refreshConfigurations()
     }
   }
 }
@@ -181,6 +182,45 @@ function initialization(profile) {
   }
   if (profile.cwd || profile.commands.length) nodes.push(element('small', '目录切换或命令执行失败将中止初始化。'))
   return nodes
+}
+
+function confirmDelete(resource, label, name, etag) {
+  const confirm = button('确认删除', () => submitAction(api => api.remove(resource, name, etag), result => {
+    const notes = result.data.actions.map(item =>
+      element('p', '请确认已禁用开机启动 · ssh-hub-channel-gateway-dtach@' + item.session + '.service · 端口 ' + item.listen_port))
+    showDetail('已删除' + label, element('code', name), ...notes)
+  }))
+  const policy = resource === 'sessions'
+    ? '请先停用模板或目标、关闭全部关联终端并停止监听。删除后模板名永久保留给归档。'
+    : '只有不被任何模板引用时才能删除。'
+  showDetail('删除' + label, element('code', name), element('p', policy, 'warning'),
+    element('p', '保留密钥、主机指纹和历史日志。'), actionBar(confirm, 'danger'))
+}
+
+async function resourceDialog() {
+  const state = current
+  const loading = element('p', '正在读取配置…')
+  showDetail('目标与初始化配置', loading)
+  try {
+    const [targets, profiles] = await Promise.all([state.api.targets(), state.api.profiles()])
+    if (current !== state || !dialog.open || !loading.isConnected) return
+    if (targets.etag !== profiles.etag) throw Error('配置已变化，请重新打开。')
+    const content = element('div')
+    for (const [resource, label, result] of [['targets', '目标', targets], ['init-profiles', '初始化配置', profiles]]) {
+      content.append(element('h3', label))
+      if (!result.data.length) content.append(element('p', '暂无' + label))
+      for (const item of result.data) {
+        const row = element('div', null, 'line')
+        const remove = button('删除' + label, () => confirmDelete(resource, label, item.name, result.etag))
+        remove.disabled = item.used_by.length > 0
+        row.append(element('code', item.name), element('small', '引用模板：' + (item.used_by.join('、') || '无')), remove)
+        content.append(row)
+      }
+    }
+    loading.replaceWith(content)
+  } catch (error) {
+    if (current === state && loading.isConnected) loading.textContent = error.status ? errorMessage(error) : error.message
+  }
 }
 
 async function openEditor(kind, detail, etag) {
@@ -261,6 +301,11 @@ async function configurationDialog(name, version) {
     edits.append(button('编辑模板', () => openEditor('session', data, etag)),
       button('编辑目标', () => openEditor('target', data, etag)),
       button('编辑初始化', () => openEditor('profile', data, etag)))
+    const remove = button('删除模板', () => confirmDelete('sessions', '模板', name, etag))
+    remove.className = 'destructive'
+    remove.disabled = session.enabled && target.enabled
+    remove.title = '请先停用模板或目标，关闭终端并停止监听'
+    edits.append(remove)
     showDetail(session.name, edits,
       element('small', '当前文件中的启动配置。恢复已有终端时不会重新初始化。'),
       element('h3', '目标与连接'),
@@ -528,6 +573,8 @@ byId('login').addEventListener('submit', event => {
 byId('logout').addEventListener('click', () => logout())
 byId('config-tab').addEventListener('click', () => switchView(true))
 byId('overview-tab').addEventListener('click', () => switchView(false))
+byId('resources').hidden = !secure
+byId('resources').addEventListener('click', resourceDialog)
 byId('refresh-config').addEventListener('click', () => current.refreshConfigurations())
 byId('create').addEventListener('click', createDialog)
 byId('refresh').addEventListener('click', refreshAll)
