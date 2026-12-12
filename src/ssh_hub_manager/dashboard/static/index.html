@@ -23,6 +23,10 @@
       <button class="primary">进入面板</button>
       <p id="login-error" role="alert"></p>
     </form>
+    <nav id="views" aria-label="面板视图" hidden>
+      <button id="overview-tab" aria-controls="dashboard" aria-pressed="true">会话概览</button>
+      <button id="config-tab" aria-controls="configurations" aria-pressed="false">连接配置</button>
+    </nav>
     <section id="dashboard" hidden>
       <div class="line heading">
         <div><h1>会话概览</h1><small id="updated">正在获取会话…</small></div>
@@ -60,6 +64,21 @@
         <div class="scroll"><table aria-label="归档日志">
           <thead><tr><th>归档时间（本地）</th><th>目标 / 配置</th><th>Session ID</th><th>大小</th><th>操作</th></tr></thead>
           <tbody id="logs"></tbody>
+        </table></div>
+      </section>
+    </section>
+    <section id="configurations" hidden>
+      <div class="line heading">
+        <div><h1>连接配置</h1><small>只读 · 展示配置文件中的启动策略，不检测主机或端口是否在线。</small></div>
+        <button id="refresh-config">刷新配置</button>
+      </div>
+      <p id="https-hint" hidden>当前使用 HTTP，仅显示摘要。请通过已配置的 HTTPS 面板查看目标和初始化详情。</p>
+      <p id="config-error" role="alert"></p>
+      <section class="panel">
+        <h2>连接模板 <small id="config-count" role="status"></small></h2>
+        <div class="scroll"><table aria-label="连接模板">
+          <thead><tr><th>模板 / 后端</th><th>目标</th><th>监听端口</th><th>初始化配置</th><th>面板创建资格</th><th>操作</th></tr></thead>
+          <tbody id="templates"></tbody>
         </table></div>
       </section>
     </section>

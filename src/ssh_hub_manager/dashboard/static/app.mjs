@@ -130,6 +130,109 @@ function actionBar(confirm, style) {
   return actions
 }
 
+const secure = location.protocol === 'https:'
+const statusLabel = enabled => enabled ? '启用' : '停用'
+const reasons = { target_disabled: '目标已禁用', unsupported_backend: '后端不支持',
+  requires_forwarded_agent: '需要客户端转发 SSH Agent', session_disabled: '模板已停用' }
+
+function renderConfigurations({ data, etag }) {
+  byId('config-error').textContent = ''
+  byId('config-count').textContent = `共 ${data.length} 项 · ${clock()} 读取`
+  table('templates', data, item => {
+    const name = element('strong', item.name)
+    name.append(element('small', item.backend + ' · ' + statusLabel(item.enabled)))
+    const host = element('span', item.target)
+    host.append(element('small', statusLabel(item.target_enabled)))
+    const qualify = item.can_create ? element('span', '可创建', 'badge') :
+      element('span', reasons[item.unavailable_reason] || '不可用', 'muted')
+    return [name, host, item.listen_port ?? '未设置', item.init_profile ?? '无', qualify,
+      secure ? button('查看详情', () => configurationDialog(item.name, etag)) : '需 HTTPS']
+  }, '当前没有连接模板')
+}
+
+function fields(entries) {
+  const list = element('dl', null, 'config-fields')
+  for (const [label, value] of entries) list.append(element('dt', label), element('dd', value))
+  return list
+}
+
+function initialization(profile) {
+  const nodes = [element('h3', '新建终端时的初始化')]
+  if (!profile) {
+    nodes.push(element('p', '无 InitProfile。使用目标默认交互 Shell，Hub 不添加初始化步骤。目标自身的启动脚本仍可能执行。'))
+    return nodes
+  }
+  nodes.push(fields([['Profile', profile.name], ['引用模板', profile.used_by.join('、')]]),
+    element('p', '启动交互 Bash，先加载可读的 ~/.bashrc，再依次切换目录、导出变量和执行命令。'),
+    fields([['工作目录', profile.cwd ?? '不切换目录']]))
+  const variables = Object.entries(profile.environment)
+  nodes.push(element('h4', '环境变量'), variables.length ? fields(variables) : element('p', '无环境变量'))
+  nodes.push(element('h4', '启动命令'))
+  if (profile.commands.length) {
+    const commands = element('ol', null, 'commands')
+    for (const command of profile.commands) {
+      const item = element('li')
+      item.append(element('pre', command))
+      commands.append(item)
+    }
+    nodes.push(commands)
+  } else {
+    nodes.push(element('p', '无启动命令'))
+  }
+  if (profile.cwd || profile.commands.length) nodes.push(element('small', '目录切换或命令执行失败将中止初始化。'))
+  return nodes
+}
+
+async function configurationDialog(name, version) {
+  const state = current
+  const loading = element('p', '正在读取配置…')
+  showDetail(name, loading)
+  try {
+    const { data, etag } = await state.api.configuration(name)
+    if (state !== current || !dialog.open || !loading.isConnected) return
+    if (version !== etag) {
+      loading.textContent = '配置文件已更改。请返回刷新后的列表，重新选择模板。'
+      state.refreshConfigurations()
+      return
+    }
+    const { session, target, profile, listen_hosts } = data
+    showDetail(session.name,
+      element('small', '只读 · 当前文件中的启动配置。恢复已有终端时不会重新初始化。'),
+      element('h3', '目标与连接'),
+      fields([
+        ['目标', target.name + ' · ' + statusLabel(target.enabled)],
+        ['主机', target.host], ['SSH 用户', target.user], ['SSH 端口', target.port],
+        ['认证方式', target.credential_provider === target.provider_kind ? target.provider_kind :
+          target.credential_provider + ' · ' + target.provider_kind],
+        ['指定身份文件', target.has_identity ? '已配置' : '未配置'],
+        ['共用目标的模板', target.used_by.join('、')],
+        ['连接超时', target.connect_timeout + ' 秒'],
+        ['主机指纹校验', target.known_hosts_source === 'target' ? '严格 · 目标配置' : '严格 · 全局配置'],
+        ['Gateway 监听地址', listen_hosts.join('、')], ['监听端口', session.listen_port ?? '未设置'],
+        ['模板 / 后端', statusLabel(session.enabled) + ' · ' + session.backend],
+        ['终端日志', statusLabel(session.logging)],
+      ]), ...initialization(profile))
+  } catch (error) {
+    if (state === current && dialog.open && loading.isConnected) loading.textContent = errorMessage(error)
+  }
+}
+
+function switchView(config) {
+  byId('dashboard').hidden = config
+  byId('configurations').hidden = !config
+  byId('config-tab').setAttribute('aria-pressed', String(config))
+  byId('overview-tab').setAttribute('aria-pressed', String(!config))
+  if (config) {
+    byId('https-hint').hidden = secure
+    byId('config-count').textContent = '正在读取…'
+    current.refreshConfigurations()
+  } else {
+    byId('templates').replaceChildren()
+    byId('config-error').textContent = ''
+    refreshAll()
+  }
+}
+
 async function createDialog() {
   const state = current
   const loading = element('p', '正在读取连接配置…')
@@ -141,8 +244,6 @@ async function createDialog() {
       loading.textContent = '当前没有连接配置。'
       return
     }
-    const reasons = { target_disabled: '目标已禁用', unsupported_backend: '后端不支持',
-      requires_forwarded_agent: '需要客户端转发 SSH Agent' }
     const label = element('label', '选择连接配置')
     const select = element('select')
     label.htmlFor = select.id = 'template'
@@ -277,7 +378,7 @@ async function preview(row) {
 
 function errorMessage(error) {
   if (error.status === 401) logout(error.message)
-  return error.status ? error.message : '请求失败，请检查面板服务和 SSH 隧道'
+  return error.status ? error.message : '请求失败，请检查面板服务和网络连接'
 }
 
 function refreshAll() {
@@ -314,10 +415,18 @@ function login(token) {
     renderLogs()
   }, onError('logs-error'))
   byId('login').hidden = true
-  byId('logout').hidden = byId('dashboard').hidden = false
-  refreshAll()
+  state.refreshConfigurations = refresher(api.configurations, result => {
+    if (current === state && !byId('configurations').hidden) renderConfigurations(result)
+  }, error => {
+    if (current !== state || byId('configurations').hidden) return
+    byId('templates').replaceChildren()
+    byId('config-count').textContent = '读取失败'
+    byId('config-error').textContent = errorMessage(error)
+  })
+  byId('logout').hidden = byId('views').hidden = false
+  switchView(false)
   state.timer = setInterval(() => {
-    if (current === state && !document.hidden) state.refreshSessions(false)
+    if (current === state && !document.hidden && !byId('dashboard').hidden) state.refreshSessions(false)
   }, 3000)
 }
 
@@ -330,13 +439,15 @@ function logout(message = '') {
   byId('dismiss').disabled = false
   dialog.close()
   content.replaceChildren()
-  for (const id of ['sessions', 'attached', 'logs', 'sessions-error', 'logs-error', 'notice']) {
+  for (const id of ['sessions', 'attached', 'logs', 'sessions-error', 'logs-error', 'notice',
+                    'config-error', 'config-count', 'templates', 'title']) {
     byId(id).replaceChildren()
   }
   for (const id of ['total', 'clients', 'files']) byId(id).textContent = '—'
   byId('updated').textContent = '正在获取会话…'
   byId('logs-updated').textContent = '含已关闭的会话'
   byId('filter').value = byId('token').value = ''
+  byId('views').hidden = byId('configurations').hidden = true
   byId('dashboard').hidden = byId('logout').hidden = true
   byId('login').hidden = false
   byId('login-error').textContent = message
@@ -350,6 +461,9 @@ byId('login').addEventListener('submit', event => {
   if (token && !current) login(token)
 })
 byId('logout').addEventListener('click', () => logout())
+byId('config-tab').addEventListener('click', () => switchView(true))
+byId('overview-tab').addEventListener('click', () => switchView(false))
+byId('refresh-config').addEventListener('click', () => current.refreshConfigurations())
 byId('create').addEventListener('click', createDialog)
 byId('refresh').addEventListener('click', refreshAll)
 byId('filter').addEventListener('input', renderLogs)
@@ -361,6 +475,6 @@ dialog.addEventListener('close', () => {
   content.replaceChildren()
 })
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) current?.refreshSessions(false)
+  if (!document.hidden && !byId('dashboard').hidden) current?.refreshSessions(false)
 })
 window.addEventListener('pagehide', () => logout())

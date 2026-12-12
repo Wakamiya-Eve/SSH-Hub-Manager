@@ -134,13 +134,19 @@ def load_config(path: str | Path) -> HubConfig:
     """Load and validate a config file. Relative paths resolve from its directory."""
     config_path = Path(path).expanduser().resolve(strict=False)
     try:
-        with config_path.open("rb") as stream:
-            raw = tomllib.load(stream)
+        data = config_path.read_bytes()
     except FileNotFoundError as exc:
         raise ConfigError(f"Configuration file not found: {config_path}") from exc
     except OSError as exc:
         raise ConfigError(f"Cannot read configuration file {config_path}: {exc}") from exc
-    except tomllib.TOMLDecodeError as exc:
+    return parse_config(data, config_path)
+
+
+def parse_config(data: bytes, config_path: Path) -> HubConfig:
+    """Parse one immutable copy, resolving relative paths against its source."""
+    try:
+        raw = tomllib.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"Invalid TOML in {config_path}: {exc}") from exc
 
     _keys(raw, _TOP_LEVEL_KEYS, "root")

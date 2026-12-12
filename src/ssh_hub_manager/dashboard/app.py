@@ -1,20 +1,24 @@
 """LAN-restricted HTTP adapter for DashboardService."""
 
 import ipaddress
+import os
 import re
 import secrets
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
 from ..backends import BackendError
 from ..session_log import LogError
-from .schemas import Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview
-from .service import DashboardService
+from .schemas import (
+    Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview,
+    ProfileView, SessionDetail, SessionView, TargetView,
+)
+from .service import ConfigurationView, DashboardService
 
 
 _ALLOWED_CLIENT_NETWORKS = tuple(
@@ -111,7 +115,7 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
             response = _error(403, "client address not allowed")
         elif len(hosts) != 1 or not _host_allowed(hosts[0], loopback_client=loopback_client):
             response = _error(403, "invalid host")
-        elif origins and origins != ["http://" + hosts[0]]:
+        elif origins and origins != [request.scope["scheme"] + "://" + hosts[0]]:
             response = _error(403, "invalid origin")
         elif request.method in {"GET", "HEAD"} and request.url.path in _PUBLIC:
             # Only these fixed assets can bootstrap the token form anonymously.
@@ -137,7 +141,7 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
     @app.exception_handler(LookupError)
     @app.exception_handler(FileNotFoundError)
     async def missing(request, exc):
-        return _error(404, "session or archive not found")
+        return _error(404, "session, configuration or archive not found")
 
     @app.exception_handler(BackendError)
     async def conflict(request, exc):
@@ -157,6 +161,43 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
     @app.get("/api/v1/configured-sessions", response_model=list[ConfiguredSession])
     def configured_sessions():
         return service.list_configured_sessions()
+
+    config_root = "/api/v1/configurations"
+
+    def snapshot(response: Response) -> ConfigurationView:
+        view = service.configurations()
+        response.headers["ETag"] = f'"{view.revision}"'
+        return view
+
+    def private_snapshot(request: Request, response: Response) -> ConfigurationView:
+        # Enforce at the matched route, before loading sensitive content.
+        if request.scope["scheme"] != "https":
+            raise HTTPException(status_code=403, detail="HTTPS required")
+        return snapshot(response)
+
+    @app.get(config_root + "/sessions", response_model=list[SessionView])
+    def templates(view: ConfigurationView = Depends(snapshot)):
+        return view.sessions()
+
+    @app.get(config_root + "/sessions/{name}", response_model=SessionDetail)
+    def template(name: str, view: ConfigurationView = Depends(private_snapshot)):
+        return view.detail(name)
+
+    @app.get(config_root + "/targets", response_model=list[TargetView])
+    def targets(view: ConfigurationView = Depends(private_snapshot)):
+        return [view.target(name) for name in view.config.targets]
+
+    @app.get(config_root + "/targets/{name}", response_model=TargetView)
+    def target(name: str, view: ConfigurationView = Depends(private_snapshot)):
+        return view.target(name)
+
+    @app.get(config_root + "/init-profiles", response_model=list[ProfileView])
+    def profiles(view: ConfigurationView = Depends(private_snapshot)):
+        return [view.profile(name) for name in view.config.init_profiles]
+
+    @app.get(config_root + "/init-profiles/{name}", response_model=ProfileView)
+    def profile(name: str, view: ConfigurationView = Depends(private_snapshot)):
+        return view.profile(name)
 
     @app.post("/api/v1/sessions", response_model=LiveSession, status_code=201)
     def create(body: CreateSession):
@@ -182,5 +223,12 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
 
 
 def serve(path: Path, token: str) -> None:
+    cert = os.environ.pop("SSH_HUB_DASHBOARD_TLS_CERT", None)
+    key = os.environ.pop("SSH_HUB_DASHBOARD_TLS_KEY", None)
+    tls = {}
+    if cert is not None or key is not None:
+        if not cert or not key:
+            raise ValueError("set both SSH_HUB_DASHBOARD_TLS_CERT and SSH_HUB_DASHBOARD_TLS_KEY")
+        tls = dict(ssl_certfile=cert, ssl_keyfile=key)
     app = create_app(DashboardService.from_config(path), token)
-    uvicorn.run(app, host="0.0.0.0", port=8780, workers=1, proxy_headers=False, access_log=False)
+    uvicorn.run(app, host="0.0.0.0", port=8780, workers=1, proxy_headers=False, access_log=False, **tls)

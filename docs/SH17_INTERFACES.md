@@ -1,10 +1,12 @@
 # SH17 · 配置接口与模块契约
 
-[功能与验收](SH17_CONFIGURATION.md) · [SH18 调用方](SH18_INTERFACES.md)　基线 `42fa1e48`。下文为拟新增行为。现有 `/api/v1/configured-sessions` 和 `/api/v1/sessions` 保留原用途和响应结构。
+[功能与验收](SH17_CONFIGURATION.md) · [SH18 调用方](SH18_INTERFACES.md)　基线 `42fa1e48`。SH17-01 实现以下六个 GET 和只读快照。写入及运行策略变更留待后续批次。现有 `/api/v1/configured-sessions` 和 `/api/v1/sessions` 保留原用途和响应结构。
 
 ## HTTP 与页面
 
 以下路径相对 `/api/v1/configurations`。沿用 SH16 来源网段、Host、同源、Bearer 和禁止缓存策略。局域网仍可直连。试点先为 Uvicorn 配置可信证书与私钥，同源按实际协议和端口校验，保持 `proxy_headers=False`。迁移前，新增接口中仅 `GET /sessions` 摘要可走 HTTP。切换后关闭明文入口、轮换令牌，详情和写入仅经 HTTPS。页面将配置值按纯文本渲染，禁止记录正文、令牌和校验输入。
+
+`dashboard-serve` 从环境读取 `SSH_HUB_DASHBOARD_TLS_CERT` 和 `SSH_HUB_DASHBOARD_TLS_KEY`（PEM 证书链与私钥文件路径）。两者均未设置时保持 HTTP，成对配置后仅监听 HTTPS，缺项或加载失败不得回落。证书需包含访问 IP 并由客户端信任。HTTP 请求受保护的五个 GET 返回 403。配置读取失败返回 503，缺少指定对象返回 404。SH17-01 的 `session.enabled` 固定为旧模型默认值 true。
 
 `dashboard/static/hub.mjs` 负责路径编码、版本头与错误，`app.mjs` 维护表单和确认。`dashboard/app.py` → `schemas.py` 严格类型、拒绝额外字段 → `service.py` 组合不可变快照。下表类型为 JSON，`?` 表示可为 null。所有 GET 返回 200 和强 ETag（双引号包住 TOML 原字节的 SHA-256 小写十六进制值）。
 
@@ -49,7 +51,7 @@
 ## Python 与部署边界
 
 ```python
-# 拟新增 config_store.py，供 Dashboard 与本机 CLI 共用
+# config_store.py 已提供 read，commit 待 SH17-02 实现
 def read(path: Path) -> Snapshot: ...  # config: HubConfig, revision: str
 def commit(path: Path, expected: str, change: Change) -> CommitResult: ...
 # Change 为上表白名单操作或 SH18 内部 AddTarget。结果含新 Snapshot、name、actions。

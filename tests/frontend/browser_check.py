@@ -5,10 +5,13 @@ from collections import Counter
 from unittest.mock import Mock
 from urllib.parse import urlsplit
 
+import pytest
 from fastapi.testclient import TestClient
 from playwright.sync_api import sync_playwright
 
+from ssh_hub_manager.config import load_config
 from ssh_hub_manager.dashboard.app import create_app
+from ssh_hub_manager.dashboard.service import DashboardService
 
 
 def test_read_only_page():
@@ -36,7 +39,8 @@ def test_read_only_page():
     calls = Counter()
     errors = []
     offline = False
-    with TestClient(create_app(service, token), base_url=base) as http, sync_playwright() as pw:
+    with TestClient(create_app(service, token), base_url=base, client=("127.0.0.1", 12345)) as http, \
+            sync_playwright() as pw:
         def route(handler):
             request = handler.request
             assert request.method == "GET" and request.url.startswith(base + "/")
@@ -139,7 +143,8 @@ def test_dashboard_actions():
     service.close_and_archive.side_effect = close
     errors = []
     lose_response = False
-    with TestClient(create_app(service, token), base_url=base) as http, sync_playwright() as pw:
+    with TestClient(create_app(service, token), base_url=base, client=("127.0.0.1", 12345)) as http, \
+            sync_playwright() as pw:
         def route(handler):
             request = handler.request
             assert request.url.startswith(base + "/")
@@ -216,4 +221,84 @@ def test_dashboard_actions():
         selected.wait_for()
         assert service.create_session.call_count == 2
         assert not errors
+        browser.close()
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_configuration_view(configured, scheme):
+    path = configured[0]
+    path.write_text(path.read_text().replace('"tmux"', '"dtach"') + r'''
+[sessions.work]
+target = "test"
+init_profile = "work"
+[sessions.empty]
+target = "test"
+init_profile = "empty"
+[init_profiles.empty]
+[init_profiles.work]
+cwd = "~/workspace"
+environment = { TAG = "<img src=x>" }
+commands = ["echo hello\necho world", "echo 2"]
+''')
+    backend = Mock()
+    backend.list_sessions.return_value = []
+    service = DashboardService(load_config(path), backend)
+    base = scheme + "://127.0.0.1:8780"
+    token = "test-only-" + "a" * 32
+    calls = []
+    errors = []
+    with TestClient(create_app(service, token), base_url=base, client=("127.0.0.1", 12345)) as http, \
+            sync_playwright() as pw:
+        def route(handler):
+            request = handler.request
+            assert request.method == "GET" and request.url.startswith(base + "/")
+            calls.append(urlsplit(request.url).path)
+            headers = {k: v for k, v in request.headers.items() if k in ("authorization", "origin")}
+            response = http.get(request.url, headers=headers)
+            handler.fulfill(status=response.status_code, headers=dict(response.headers), body=response.content)
+
+        browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE"))
+        page = browser.new_page()
+        page.set_default_timeout(8000)
+        page.route("**/*", route)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(base)
+        page.fill("#token", token)
+        page.click("#login button")
+        page.wait_for_selector("#sessions .empty")
+        assert not any("/configurations/" in p for p in calls)
+        page.click("#config-tab")
+        page.wait_for_selector("#templates:has-text('work')")
+        assert page.locator("#templates tr").count() == 3
+        detail = page.locator("#templates button")
+        if scheme == "http":
+            assert page.is_visible("#https-hint") and not detail.count()
+            assert not any("/configurations/sessions/" in p for p in calls)
+        else:
+            detail.first.click()
+            page.wait_for_selector("#content:has-text('无 InitProfile')")
+            page.click("#dismiss")
+            detail.nth(2).click()
+            page.wait_for_selector("#content:has-text('无启动命令')")
+            assert ".bashrc" in page.inner_text("#content")
+            page.click("#dismiss")
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            original = detail.first.element_handle()
+            path.write_text(path.read_text() + "\n# new revision\n")
+            detail.nth(1).click()
+            page.wait_for_selector("#content:has-text('已更改')")
+            original.wait_for_element_state("hidden")
+            page.click("#dismiss")
+            detail.nth(1).click()
+            page.wait_for_selector(".commands pre")
+            assert page.locator(".commands pre").all_text_contents() == ["echo hello\necho world", "echo 2"]
+            assert "<img src=x>" in page.inner_text("#content") and not page.locator("#content img").count()
+            assert page.locator("dialog").evaluate("d => d.scrollWidth <= d.clientWidth")
+            page.keyboard.press("Escape")
+            page.wait_for_selector("#content pre", state="detached")
+        page.click("#overview-tab")
+        assert page.is_visible("#create")
+        page.click("#logout")
+        assert not page.locator("#templates tr").count() and not errors
         browser.close()

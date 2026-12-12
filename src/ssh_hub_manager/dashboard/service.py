@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 
 from ..backends import BackendError, SessionState, create_backend
-from ..config import load_config
+from ..config import ConfigError, load_config
+from ..config_store import Snapshot, read
 from ..gateway.session_identity import (
     describe_runtime_name, resolve_session_reference, runtime_name_for_session_id,
     session_id_from_runtime_name, validate_runtime_namespaces,
@@ -16,6 +17,71 @@ from ..gateway.shell import shell_command, shell_log_spec
 from ..models import HubConfig, Session
 from ..session_log import LogError, LogSpec, finalize_instance
 from .logs import list_archives, read_archive
+
+
+def _creation_blocker(config: HubConfig, session: Session) -> str | None:
+    target = config.targets[session.target]
+    if not target.enabled:
+        return "target_disabled"
+    if session.backend != "dtach" or config.session_backend.kind != "dtach":
+        return "unsupported_backend"
+    if config.credential_providers[target.credential_provider].kind != "hub_local":
+        return "requires_forwarded_agent"
+    return None
+
+
+class ConfigurationView:
+    """Project only public fields from one TOML revision per request."""
+
+    def __init__(self, snapshot: Snapshot):
+        self.config = snapshot.config
+        self.revision = snapshot.revision
+
+    @staticmethod
+    def _session(session: Session) -> dict:
+        # Until SH17-02, the legacy schema has no per-session disable flag.
+        return dict(name=session.name, target=session.target, enabled=True,
+                    backend=session.backend, listen_port=session.listen_port,
+                    logging=session.logging, init_profile=session.init_profile)
+
+    def sessions(self) -> list[dict]:
+        rows = []
+        for session in self.config.sessions.values():
+            reason = _creation_blocker(self.config, session)
+            rows.append(dict(**self._session(session),
+                             target_enabled=self.config.targets[session.target].enabled,
+                             can_create=reason is None, unavailable_reason=reason))
+        return rows
+
+    def target(self, name: str) -> dict:
+        target = self.config.targets[name]
+        provider = self.config.credential_providers[target.credential_provider]
+        return dict(
+            name=name, enabled=target.enabled, host=target.host, port=target.port,
+            user=target.user, connect_timeout=target.connect_timeout,
+            credential_provider=provider.name, provider_kind=provider.kind,
+            has_identity=target.identity_file is not None,
+            known_hosts_source="target" if target.known_hosts_file else "global",
+            strict_host_key_checking=target.strict_host_key_checking,
+            used_by=[s.name for s in self.config.sessions.values() if s.target == name],
+        )
+
+    def profile(self, name: str) -> dict:
+        profile = self.config.init_profiles[name]
+        return dict(name=name, cwd=profile.cwd, environment=dict(profile.environment),
+                    commands=list(profile.commands),
+                    used_by=[s.name for s in self.config.sessions.values() if s.init_profile == name])
+
+    def detail(self, name: str) -> dict:
+        session = self.config.sessions[name]
+        reason = _creation_blocker(self.config, session)
+        hub = self.config.hub
+        return dict(
+            session=self._session(session), target=self.target(session.target),
+            profile=self.profile(session.init_profile) if session.init_profile else None,
+            listen_hosts=hub.listen_hosts or (hub.listen_host,),
+            can_create=reason is None, unavailable_reason=reason,
+        )
 
 
 class DashboardService:
@@ -33,21 +99,18 @@ class DashboardService:
             require_running=config.hub.require_backend_service,
         ))
 
-    def _creation_blocker(self, session: Session) -> str | None:
-        target = self.config.targets[session.target]
-        if not target.enabled:
-            return "target_disabled"
-        if session.backend != "dtach" or self.config.session_backend.kind != "dtach":
-            return "unsupported_backend"
-        if self.config.credential_providers[target.credential_provider].kind != "hub_local":
-            return "requires_forwarded_agent"
-        return None
+    def configurations(self) -> ConfigurationView:
+        """Read the configured file only. No backend or target probes."""
+        try:
+            return ConfigurationView(read(self.config.source_path))
+        except (ConfigError, OSError, RuntimeError) as exc:
+            raise OSError("configuration unavailable") from exc
 
     def list_configured_sessions(self) -> list[dict]:
         """Report policy eligibility only. A configured port may have no listener."""
         rows = []
         for session in self.config.sessions.values():
-            reason = self._creation_blocker(session)
+            reason = _creation_blocker(self.config, session)
             rows.append(dict(
                 configured_session=session.name, target=session.target,
                 listen_port=session.listen_port, logging_enabled=session.logging,
@@ -91,7 +154,7 @@ class DashboardService:
         session = self.config.sessions.get(configured_session)
         if session is None:
             raise ValueError("unknown configured session")
-        reason = self._creation_blocker(session)
+        reason = _creation_blocker(self.config, session)
         if reason:
             raise ValueError(reason)
         validate_runtime_namespaces(self.config)

@@ -125,3 +125,17 @@ test('a missing mutation response is never automatically retried', async () => {
   await assert.rejects(api.create('lab'), /response lost/)
   assert.equal(calls, 1)
 })
+
+test('SH17 reads templates on demand with a version tag and no request body', async () => {
+  const urls = []
+  const api = createApi('private', undefined, async (url, init) => {
+    urls.push(url)
+    assert.equal(init.headers.Authorization, 'Bearer private')
+    assert.equal(init.method ?? 'GET', 'GET')
+    assert.equal(init.body, undefined)
+    return { ok: true, json: async () => [], headers: new Headers({ ETag: '"rev"' }) }
+  })
+  assert.deepEqual(await api.configurations(), { data: [], etag: '"rev"' })
+  assert.equal((await api.configuration('a+b')).etag, '"rev"')
+  assert.deepEqual(urls, ['/api/v1/configurations/sessions', '/api/v1/configurations/sessions/a%2Bb'])
+})

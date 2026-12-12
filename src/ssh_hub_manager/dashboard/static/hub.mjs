@@ -1,6 +1,6 @@
 // Keep URL construction, credentials and error handling in one place.
 export function createApi(token, signal, send = fetch) {
-  async function request(path, options = {}) {
+  async function request(path, options = {}, versioned = false) {
     const response = await send('/api/v1/' + path, {
       ...options, signal, redirect: 'error', credentials: 'omit',
       headers: { ...options.headers, Authorization: 'Bearer ' + token },
@@ -12,10 +12,13 @@ export function createApi(token, signal, send = fetch) {
       throw Object.assign(new Error(messages[response.status] || '请求失败（HTTP ' + response.status + '）'),
                           { status: response.status })
     }
+    if (versioned) return { data: await response.json(), etag: response.headers.get('ETag') }
     return response.json()
   }
   return {
     sessions: () => request('sessions'),
+    configurations: () => request('configurations/sessions', {}, true),
+    configuration: name => request('configurations/sessions/' + encodeURIComponent(name), {}, true),
     configuredSessions: () => request('configured-sessions'),
     create: configured_session => request('sessions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

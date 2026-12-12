@@ -57,3 +57,51 @@ class Preview(BaseModel):
     size_bytes: int
     truncated: bool
     text: str
+
+
+class SessionConfig(BaseModel):
+    name: str
+    target: str
+    enabled: bool
+    backend: str
+    listen_port: int | None
+    logging: bool
+    init_profile: str | None
+
+
+class SessionView(SessionConfig):
+    target_enabled: bool
+    can_create: bool
+    unavailable_reason: str | None
+
+
+class TargetView(BaseModel):
+    name: str
+    enabled: bool
+    host: str
+    port: int
+    user: str
+    connect_timeout: int
+    credential_provider: str
+    provider_kind: str
+    has_identity: bool
+    known_hosts_source: Literal["global", "target"]
+    strict_host_key_checking: bool
+    used_by: list[str]
+
+
+class ProfileView(BaseModel):
+    name: str
+    cwd: str | None
+    environment: dict[str, str]
+    commands: list[str]
+    used_by: list[str]
+
+
+class SessionDetail(BaseModel):
+    session: SessionConfig
+    target: TargetView
+    profile: ProfileView | None
+    listen_hosts: list[str]
+    can_create: bool
+    unavailable_reason: str | None
