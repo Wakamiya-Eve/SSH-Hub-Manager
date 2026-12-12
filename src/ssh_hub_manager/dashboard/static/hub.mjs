@@ -8,7 +8,21 @@ export function createApi(token, signal, send = fetch) {
     if (!response.ok) {
       const messages = { 401: '令牌无效，请重新输入', 403: '访问被拒绝，请检查本地访问地址',
         404: '记录已不存在，请刷新', 409: '会话状态已变化或操作未完成',
-        422: '请检查会话引用或配置是否可用', 503: '本地资源暂不可用' }
+        412: '配置已变化，请保留草稿并重新读取后合并', 428: '缺少配置版本，请重新读取',
+        422: '请检查填写的字段、引用和配置格式', 503: '本地资源暂不可用，请核对保存结果' }
+      if (versioned && response.status === 409) {
+        const reasons = {
+          live_runtime: '仍有存活终端，请先关闭相关实例',
+          disable_first: '请先停用相关模板或目标，再单独修改地址或端口',
+          separate_activation: '请分开保存启停和端口修改',
+          port_busy: '端口已被占用或分配', gateway_running: '请由管理员先停止相关 Gateway 服务',
+          profile_exists: '初始化配置名称已存在', profile_users_changed: '引用模板已变化，请重新核对',
+          preflight_failed: '公钥登录预检未通过，目标保持停用',
+          agent_endpoint: '转发 Agent 的目标不支持在此修改地址',
+        }
+        const body = await response.json().catch(() => ({}))
+        messages[409] = reasons[body.detail] || '配置冲突，请重新核对'
+      }
       throw Object.assign(new Error(messages[response.status] || '请求失败（HTTP ' + response.status + '）'),
                           { status: response.status })
     }
@@ -19,6 +33,17 @@ export function createApi(token, signal, send = fetch) {
     sessions: () => request('sessions'),
     configurations: () => request('configurations/sessions', {}, true),
     configuration: name => request('configurations/sessions/' + encodeURIComponent(name), {}, true),
+    profiles: () => request('configurations/init-profiles', {}, true),
+    edit: (resource, name, etag, fields) => {
+      if (!['sessions', 'targets', 'init-profiles'].includes(resource) || !etag) {
+        throw new Error('Invalid configuration request')
+      }
+      return request('configurations/' + resource + '/' + encodeURIComponent(name), {
+        method: resource === 'init-profiles' ? 'PUT' : 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'If-Match': etag },
+        body: JSON.stringify(fields),
+      }, true)
+    },
     configuredSessions: () => request('configured-sessions'),
     create: configured_session => request('sessions', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },

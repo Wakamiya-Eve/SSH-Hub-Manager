@@ -28,11 +28,13 @@ class SessionCoordinator:
         *,
         history: SessionHistory | None = None,
         terminal_restorer: TerminalAttachRestorer | None = None,
+        record_policy: Callable[[str, bool], None] | None = None,
     ):
         self.runtime = runtime
         self.output_tap = output_tap
         self.transcripts = transcripts or TranscriptService()
         self.history = history
+        self.record_policy = record_policy
         self.terminal_restorer = terminal_restorer or DirectTerminalAttachRestorer(
             TerminalRestoreMode.UNSUPPORTED
         )
@@ -62,6 +64,8 @@ class SessionCoordinator:
             # For dtach this starts or reuses the shared observer and waits for
             # its replay control socket before the initial launch gate opens.
             self.terminal_restorer.prepare(name)
+            if self.record_policy is not None:
+                self.record_policy(name, log_spec is not None)
 
         try:
             created = self.runtime.ensure_session(

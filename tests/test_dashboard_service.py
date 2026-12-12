@@ -16,7 +16,7 @@ def test_single_snapshot_includes_detached_and_shared(configured):
     ids = ["a" * 32, "b" * 32]
     names = [runtime_name_for_session_id("test-default", sid) for sid in ids]
     backend.list_sessions.return_value = (
-        SessionState(names[0], 0), SessionState(names[1], 1), SessionState("test-default", 2),
+        SessionState(names[0], 0, logging_enabled=True), SessionState(names[1], 1), SessionState("test-default", 2),
     )
     rows = DashboardService(config, backend).list_sessions()
     backend.list_sessions.assert_called_once_with()

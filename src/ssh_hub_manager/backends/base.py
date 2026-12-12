@@ -24,6 +24,7 @@ def validate_session_name(name: str) -> str:
 class SessionState:
     name: str
     attached_clients: int
+    logging_enabled: bool | None = None
 
 
 class TerminalRestoreMode(str, Enum):

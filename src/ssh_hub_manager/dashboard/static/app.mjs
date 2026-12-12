@@ -183,6 +183,67 @@ function initialization(profile) {
   return nodes
 }
 
+async function openEditor(kind, detail, etag) {
+  const state = current
+  const name = detail.session.name
+  const loading = element('p', '正在准备编辑器…')
+  const titles = { session: '编辑模板', target: '编辑目标', profile: '编辑初始化' }
+  showDetail(titles[kind] + ' · ' + name, loading)
+  const back = () => configurationDialog(name, etag)
+  let profiles = []
+  if (kind === 'session') {
+    try {
+      const result = await state.api.profiles()
+      if (state !== current || !dialog.open || !loading.isConnected) return
+      if (etag !== result.etag) return back()
+      profiles = result.data
+    } catch (error) {
+      if (state === current && loading.isConnected) loading.textContent = errorMessage(error)
+      return
+    }
+  }
+  async function save(resource, key, fields) {
+    if (state !== current || state.pending) return
+    state.pending = true
+    form.inert = true
+    byId('dismiss').disabled = true
+    try {
+      const result = await state.api.edit(resource, key, etag, fields)
+      if (state !== current) return
+      state.refreshConfigurations()
+      const tasks = element('ol')
+      const verbs = { enable: '启用', disable: '停用', restart: '重启', verify: '核对监听' }
+      for (const item of result.data.actions) {
+        const unit = 'ssh-hub-channel-gateway-dtach@' + item.session + '.service'
+        tasks.append(element('li', verbs[item.action] + ' · ' + unit + ' · 端口 ' + item.listen_port))
+      }
+      const message = tasks.childElementCount ? '管理员待办，面板未执行服务操作。' :
+        '已保存配置，现有终端不受影响。'
+      showDetail('配置已保存', element('p', message), tasks,
+        button('重新查看详情', () => configurationDialog(name, result.etag)))
+    } catch (error) {
+      if (current !== state) return
+      const message = error.status ? errorMessage(error) : '未能确认保存结果，请先重新读取，避免重复提交。'
+      throw Error(message)
+    } finally {
+      state.pending = false
+      form.inert = false
+      byId('dismiss').disabled = false
+    }
+  }
+  let editor
+  try {
+    editor = (await import('./editor.mjs')).editor
+  } catch {
+    loading.textContent = '无法加载编辑器，请检查面板版本。'
+    return
+  }
+  if (state !== current || !dialog.open || !loading.isConnected) return
+  const form = editor(kind, detail, profiles, save, back)
+  content.replaceChildren(form)
+  dialog.scrollTop = 0
+}
+
 async function configurationDialog(name, version) {
   const state = current
   const loading = element('p', '正在读取配置…')
@@ -196,8 +257,12 @@ async function configurationDialog(name, version) {
       return
     }
     const { session, target, profile, listen_hosts } = data
-    showDetail(session.name,
-      element('small', '只读 · 当前文件中的启动配置。恢复已有终端时不会重新初始化。'),
+    const edits = element('div', null, 'actions')
+    edits.append(button('编辑模板', () => openEditor('session', data, etag)),
+      button('编辑目标', () => openEditor('target', data, etag)),
+      button('编辑初始化', () => openEditor('profile', data, etag)))
+    showDetail(session.name, edits,
+      element('small', '当前文件中的启动配置。恢复已有终端时不会重新初始化。'),
       element('h3', '目标与连接'),
       fields([
         ['目标', target.name + ' · ' + statusLabel(target.enabled)],
@@ -284,7 +349,7 @@ function confirmAction(row, close) {
   const consequence = close
     ? '将断开全部客户端并终止目标 Shell。当前终端现场无法恢复。' +
       (row.mode === 'shared' ? '再次连接 +shared 可创建新的共享实例。' : '原 Session ID 将失效。') +
-      (row.logging_enabled ? '关闭后会检查日志归档结果。' : '本会话未启用日志。')
+      (row.logging_enabled === false ? '本会话未启用日志。' : '关闭后会检查日志归档结果。')
     : '将断开此会话的全部客户端。目标 Shell 和终端现场继续保留，可使用原用户名恢复。'
   const confirm = button(close ? '确认关闭会话' : '确认断开全部客户端', () => {
     if (current.confirming !== row) return

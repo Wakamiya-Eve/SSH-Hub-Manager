@@ -146,7 +146,9 @@ def test_configuration_auth_origin_and_methods(templates):
             assert http.get(url, headers={"Authorization": ""}).status_code == 401
             assert http.get(url, headers={"Origin": "http://" + HOST}).status_code == 403
             for method in ("POST", "PATCH", "PUT", "DELETE"):
-                assert http.request(method, url).status_code == 405
+                edit = (method == "PATCH" and suffix in {"/sessions/plain", "/targets/lab"}) or (
+                    method == "PUT" and suffix == "/init-profiles/dev")
+                assert http.request(method, url).status_code == (422 if edit else 405)
         for resource in ("sessions", "targets", "init-profiles"):
             assert http.get(ROOT + "/" + resource + "/absent").status_code == 404
     with client(application, peer="192.0.2.10") as http:

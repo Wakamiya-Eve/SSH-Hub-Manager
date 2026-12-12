@@ -163,9 +163,15 @@ class DashboardService:
         if session:
             account = pwd.getpwuid(os.geteuid()).pw_name
             username = f"{account}+{row['session_id'] or 'shared'}"
+        logging = state.logging_enabled
+        if logging is None and session is not None:
+            # Legacy runtimes predate the policy field. Inspect the actual observer.
+            tap = self.backend.output_tap.active_id(state.name)
+            if isinstance(tap, str):
+                logging = not tap.startswith("replay-")
         row.update(
             runtime_alive=True, attached_clients=state.attached_clients,
-            logging_enabled=session.logging if session else None,
+            logging_enabled=logging,
             listen_port=session.listen_port if session else None,
             listen_hosts=self.config.hub.listen_hosts or (self.config.hub.listen_host,),
             resume_username=username,
@@ -199,15 +205,16 @@ class DashboardService:
             raise BackendError("runtime exited during startup")
         return self._live_row(state)
 
-    def _live_reference(self, ref: str) -> tuple[Session, str]:
-        configured, name = resolve_session_reference(self.config, ref)
+    def _live_reference(self, ref: str) -> tuple[SessionState, str]:
+        _, name = resolve_session_reference(self.config, ref)
         # Only accept an explicit dashboard row reference, never a bare
         # template (the CLI treats that as an implicit shared instance).
         if describe_runtime_name(self.config, name)[1] != ref:
             raise ValueError("expected an explicit session reference")
-        if self.backend.health(name) is None:
+        state = self.backend.health(name)
+        if state is None:
             raise LookupError("runtime is no longer running")
-        return self.config.sessions[configured], name
+        return state, name
 
     @_current()
     def detach_session(self, ref: str) -> dict:
@@ -221,8 +228,9 @@ class DashboardService:
     @_current()
     def close_and_archive(self, ref: str, *, timeout: float = 5.0) -> dict:
         """Stop the runtime first. Report transcript failures separately."""
-        session, name = self._live_reference(ref)
+        state, name = self._live_reference(ref)
         tap = self.backend.output_tap
+        logging = state.logging_enabled
         instance = tap.active_id(name)
 
         def check_instance() -> None:
@@ -244,7 +252,7 @@ class DashboardService:
                     return {**result, "archive_status": "pending"}
                 time.sleep(0.05)
             if not instance or instance.startswith("replay-"):
-                if not session.logging:
+                if logging is False or (logging is None and instance and instance.startswith("replay-")):
                     result.update(archive_status="disabled", archived_txt_count=0)
                 return result
             spec = LogSpec(self.config.hub.log_dir, self.config.log_settings)

@@ -13,10 +13,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
 from ..backends import BackendError
+from ..config_store import Conflict, StaleRevision
 from ..session_log import LogError
+from .edits import Edit, save
 from .schemas import (
     Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview,
     ProfileView, SessionDetail, SessionView, TargetView,
+    EditResult, ProfilePut, SessionPatch, TargetPatch,
 )
 from .service import ConfigurationView, DashboardService
 
@@ -88,6 +91,7 @@ _PUBLIC = {
     "/static/style.css": ("style.css", "text/css"),
     "/static/hub.mjs": ("hub.mjs", "text/javascript"),
     "/static/app.mjs": ("app.mjs", "text/javascript"),
+    "/static/editor.mjs": ("editor.mjs", "text/javascript"),
 }
 
 
@@ -123,6 +127,9 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
             response = FileResponse(_STATIC / filename, media_type=media_type)
         elif len(auth) != 1 or not secrets.compare_digest(auth[0].encode("latin-1"), expected):
             response = _error(401, "management token required")
+        elif (request.scope["path"].startswith("/api/v1/configurations/") and
+              request.method not in {"HEAD", "GET"} and request.scope["scheme"] != "https"):
+            response = _error(403, "HTTPS required")
         else:
             response = await call_next(request)
         response.headers["Content-Security-Policy"] = (
@@ -198,6 +205,43 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
     @app.get(config_root + "/init-profiles/{name}", response_model=ProfileView)
     def profile(name: str, view: ConfigurationView = Depends(private_snapshot)):
         return view.profile(name)
+
+    def change(request: Request, response: Response, name, body):
+        if request.scope["scheme"] != "https":
+            return _error(403, "HTTPS required")
+        versions = request.headers.getlist("if-match")
+        if not versions:
+            return _error(428, "version_required")
+        if len(versions) != 1 or not re.fullmatch(r'"[a-f0-9]{64}"', versions[0]):
+            return _error(412, "stale_revision")
+        try:
+            snapshot = service.snapshot()
+            version = versions[0][1:-1]
+            if version != snapshot.revision:
+                raise StaleRevision
+            result = save(service.path or snapshot.config.source_path, version,
+                          Edit(name, body, service.backend))
+        except StaleRevision:
+            return _error(412, "stale_revision")
+        except Conflict as exc:
+            return _error(409, str(exc))
+        except OSError:
+            return _error(503, "configuration_unavailable")
+        response.headers["ETag"] = f'"{result.snapshot.revision}"'
+        response.status_code = 201 if result.mutation.created else 200
+        return dict(name=result.mutation.name, actions=result.mutation.actions)
+
+    @app.patch(config_root + "/sessions/{name}", response_model=EditResult)
+    def edit_session(request: Request, response: Response, name: str, body: SessionPatch):
+        return change(request, response, name, body)
+
+    @app.patch(config_root + "/targets/{name}", response_model=EditResult)
+    def edit_target(request: Request, response: Response, name: str, body: TargetPatch):
+        return change(request, response, name, body)
+
+    @app.put(config_root + "/init-profiles/{name}", response_model=EditResult)
+    def put_profile(request: Request, response: Response, name: str, body: ProfilePut):
+        return change(request, response, name, body)
 
     @app.post("/api/v1/sessions", response_model=LiveSession, status_code=201)
     def create(body: CreateSession):

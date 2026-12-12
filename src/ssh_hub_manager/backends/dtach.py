@@ -47,7 +47,11 @@ class DtachBackend:
             self.transcripts,
             history=None,
             terminal_restorer=self.terminal_restorer,
+            record_policy=self._record_policy,
         )
+
+    def _record_policy(self, name: str, logging: bool) -> None:
+        self.runtime.record_policy(name, logging, self.output_tap.active_id(name))
 
     @property
     def directory(self) -> Path:

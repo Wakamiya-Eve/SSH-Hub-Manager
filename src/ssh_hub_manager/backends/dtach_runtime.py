@@ -366,7 +366,16 @@ class DtachSessionRuntime:
             return None
         if not self._metadata_alive(metadata) or not socket_exists:
             return None
-        return SessionState(name, self._attached_count(name))
+        policy = metadata.get("logging")
+        return SessionState(name, self._attached_count(name), policy if type(policy) is bool else None)
+
+    def record_policy(self, name: str, logging: bool, tap_id: str | None) -> None:
+        """Called only by the creation hook, inside the runtime lifecycle lock."""
+        path = self.metadata_path(name)
+        metadata = _read_json(path)
+        if not metadata:
+            raise BackendError("missing dtach runtime metadata")
+        _write_json(path, {**metadata, "logging": logging, "initial_tap_id": tap_id})
 
     def list_sessions(self) -> tuple[SessionState, ...]:
         states = []

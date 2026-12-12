@@ -24,13 +24,13 @@ class GatewayError(ValueError):
     pass
 
 
-def resolve_session(config: HubConfig, name: str) -> Session:
+def resolve_session(config: HubConfig, name: str, *, allow_disabled: bool = False) -> Session:
     session = config.sessions.get(name)
     if session is None:
         raise GatewayError(f"unknown session: {name}")
-    if not session.enabled:
+    if not allow_disabled and not session.enabled:
         raise GatewayError("session is disabled")
-    if not config.targets[session.target].enabled:
+    if not allow_disabled and not config.targets[session.target].enabled:
         raise GatewayError("session target is disabled")
     if session.backend != config.session_backend.kind:
         raise GatewayError("session backend does not match configured backend")
@@ -78,7 +78,9 @@ def open_session(
 
 def _open_guarded(config, name, runtime_name, session_mode, session_id,
                   backend_factory, environ, guard):
-    session = resolve_session(config, name)
+    recover = config.session_backend.kind == "dtach" and session_mode in {"resume", "shared"}
+    session = resolve_session(config, name, allow_disabled=recover)
+    disabled = not session.enabled or not config.targets[session.target].enabled
     runtime_name = session.name if runtime_name is None else runtime_name
     if session_mode not in {"create", "resume", "shared"}:
         raise GatewayError("invalid SSH Hub Session mode")
@@ -93,6 +95,12 @@ def _open_guarded(config, name, runtime_name, session_mode, session_id,
         backend = backend_factory(config.session_backend, config.hub.state_dir, require_running=True)
     else:
         backend = backend_factory(config.session_backend, config.hub.state_dir)
+
+    if disabled:
+        # A disabled template can only recover an authenticated, existing shell.
+        # No agent refresh, launch callback or fallback to a new shared instance.
+        guard.close()
+        return backend.coordinator.attach_existing_session(runtime_name)
 
     env = os.environ if environ is None else environ
     create_fd = env.get("SSH_HUB_CREATE_FD") if session_mode == "create" else None

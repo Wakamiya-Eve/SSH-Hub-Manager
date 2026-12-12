@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CreateSession(BaseModel):
@@ -105,3 +105,68 @@ class SessionDetail(BaseModel):
     listen_hosts: list[str]
     can_create: bool
     unavailable_reason: str | None
+
+
+class EditBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class ProfileFields(EditBody):
+    cwd: str | None
+    environment: dict[str, str]
+    commands: list[str]
+
+
+class ProfileCopy(ProfileFields):
+    name: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
+
+
+class ProfilePut(ProfileFields):
+    confirm_users: list[str]
+
+
+class Patch(EditBody):
+    @model_validator(mode="after")
+    def check_patch(self):
+        fields = self.model_fields_set
+        if not fields or any(getattr(self, k) is None for k in fields - {"init_profile"}):
+            raise ValueError("empty patch or invalid null")
+        return self
+
+
+class SessionPatch(Patch):
+    enabled: bool | None = None
+    logging: bool | None = None
+    listen_port: int | None = Field(default=None, ge=1024, le=65535)
+    init_profile: str | None = None
+    copy_profile: ProfileCopy | None = None
+
+    @model_validator(mode="after")
+    def check_copy(self):
+        if self.copy_profile and len(self.model_fields_set) != 1:
+            raise ValueError("copy must be an independent action")
+        return self
+
+
+class TargetPatch(Patch):
+    enabled: bool | None = None
+    host: str | None = None
+    user: str | None = None
+    port: int | None = Field(default=None, ge=1, le=65535)
+
+    @model_validator(mode="after")
+    def check_activation(self):
+        if self.enabled is not None and len(self.model_fields_set) != 1:
+            raise ValueError("enable and endpoint changes must be separate")
+        return self
+
+
+class DeploymentAction(BaseModel):
+    session: str
+    action: Literal["enable", "restart", "disable", "verify"]
+    listen_port: int | None
+
+
+class EditResult(BaseModel):
+    name: str
+    actions: list[DeploymentAction]

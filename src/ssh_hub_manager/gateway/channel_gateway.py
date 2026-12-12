@@ -19,6 +19,7 @@ import pwd
 import signal
 import stat
 import struct
+import subprocess
 import sys
 import tempfile
 import termios
@@ -32,6 +33,7 @@ from ..credentials import (
     CredentialProviderError,
     create_credential_provider,
 )
+from ..config import load_config
 from ..models import HubConfig
 from ..transport import SSHTransportError, validate_known_hosts_file
 from .exec_channel import ExecChannel
@@ -88,7 +90,7 @@ def check_gateway(config: HubConfig, name: str, host_key: Path) -> None:
         validate_runtime_namespaces(config)
     except SessionIdentityError as exc:
         raise GatewayError(str(exc)) from exc
-    session = resolve_session(config, name)
+    session = resolve_session(config, name, allow_disabled=config.session_backend.kind == "dtach")
     if session.listen_port is None or not 1024 <= session.listen_port <= 65535:
         raise GatewayError("channel gateway requires a listen_port between 1024 and 65535")
     listen_hosts = config.hub.listen_hosts or (config.hub.listen_host,)
@@ -377,18 +379,41 @@ class GatewaySSHServer(asyncssh.SSHServer):
                 return False
         return GatewaySSHSession(self)
 
+    def _check_policy(self, recover: bool) -> HubConfig:
+        try:
+            # Only the managed dtach Dashboard edits configuration at runtime.
+            # Preserve the startup credential/agent context of legacy tmux gateways.
+            current = (load_config(self.config.source_path)
+                       if self.config.session_backend.kind == "dtach" else self.config)
+            old = self.config.sessions[self.session_name]
+            session = resolve_session(current, self.session_name, allow_disabled=recover)
+            if (old.listen_port != session.listen_port or old.target != session.target or
+                    current.hub.listen_hosts != self.config.hub.listen_hosts or
+                    current.hub.listen_host != self.config.hub.listen_host):
+                raise GatewayError("listener changed")
+            old_target = self.config.targets[old.target]
+            target = current.targets[session.target]
+            if (old_target.destination, old_target.port) != (target.destination, target.port):
+                raise GatewayError("target changed")
+            return current
+        except (KeyError, OSError, ValueError, RuntimeError) as exc:
+            raise GatewayError("channel unavailable under current configuration") from exc
+
+    async def channel_policy(self, *, recover=False) -> HubConfig:
+        return await asyncio.to_thread(self._check_policy, recover)
+
     async def _get_target_connection(self) -> Any:
         if self._closed or self.connection is None:
             raise asyncssh.ChannelOpenError(
                 asyncssh.OPEN_CONNECT_FAILED, "Hub SSH connection is closing"
             )
-        if (
-            self._target_connection is not None
-            and not self._target_connection.is_closed()
-        ):
-            return self._target_connection
-
         async with self._connect_lock:
+            try:
+                current = await self.channel_policy()
+            except GatewayError as exc:
+                raise asyncssh.ChannelOpenError(
+                    asyncssh.OPEN_CONNECT_FAILED, "forwarding unavailable"
+                ) from exc
             if (
                 self._target_connection is not None
                 and not self._target_connection.is_closed()
@@ -401,7 +426,7 @@ class GatewaySSHServer(asyncssh.SSHServer):
 
             try:
                 options = build_target_connection_options(
-                    self.config,
+                    current,
                     self.session_name,
                     frontend_agent_socket=self.connection.get_agent_path(),
                 )
@@ -486,6 +511,7 @@ class GatewaySSHServer(asyncssh.SSHServer):
                         writer.close()
                         return
                     try:
+                        await self.channel_policy()
                         client_reader, client_writer = await self.connection.open_connection(
                             listen_host,
                             listener.get_port(),
@@ -496,7 +522,7 @@ class GatewaySSHServer(asyncssh.SSHServer):
                         await _bridge_streams(
                             reader, writer, client_reader, client_writer
                         )
-                    except (OSError, asyncssh.Error):
+                    except (OSError, asyncssh.Error, GatewayError):
                         writer.close()
                 return handler
 
@@ -534,13 +560,14 @@ class GatewaySSHServer(asyncssh.SSHServer):
                         writer.close()
                         return
                     try:
+                        await self.channel_policy()
                         client_reader, client_writer = await self.connection.open_unix_connection(
                             listen_path, encoding=None
                         )
                         await _bridge_streams(
                             reader, writer, client_reader, client_writer
                         )
-                    except (OSError, asyncssh.Error):
+                    except (OSError, asyncssh.Error, GatewayError):
                         writer.close()
                 return handler
 
@@ -709,14 +736,15 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         self, relay: ExecChannel, initial_size: tuple[int, int, int, int],
     ) -> None:
         try:
+            current = await self.gateway.channel_policy()
             restricted = (self.gateway.connection is not None and
                           _key_is_restricted(self.gateway.connection))
-            if restricted and uses_agent(self.gateway.config, self.gateway.session_name):
+            if restricted and uses_agent(current, self.gateway.session_name):
                 raise GatewayError("forwarded agent use is disabled by frontend key restrictions")
             # Key validation can probe a forwarded agent via ssh-add. Keep that
             # work off the event loop serving other frontend channels.
             options = await asyncio.to_thread(
-                build_target_connection_options, self.gateway.config, self.gateway.session_name,
+                build_target_connection_options, current, self.gateway.session_name,
                 frontend_agent_socket=None if restricted else self.channel.get_agent_path(),
             )
             env = {k: v for k, v in self.channel.get_environment().items()
@@ -971,6 +999,11 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         slave = -1
 
         try:
+            identity = self.gateway.session_identity
+            recover = (self.kind == "shell" and identity is not None and
+                       identity.mode in {"resume", "shared"} and
+                       self.gateway.config.session_backend.kind == "dtach")
+            await self.gateway.channel_policy(recover=recover)
             if self._pty:
                 master, slave = pty.openpty()
                 self._pty_master = master
@@ -1045,7 +1078,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
         except asyncio.CancelledError:
             await self._terminate_process()
             raise
-        except (OSError, termios.error, asyncio.SubprocessError, asyncssh.Error) as exc:
+        except (GatewayError, OSError, termios.error, subprocess.SubprocessError, asyncssh.Error) as exc:
             if not self._closed:
                 self.channel.write_stderr(
                     f"SSH Hub channel dispatch failed: {exc}\n".encode(
@@ -1102,7 +1135,7 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
 async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:
     """Run one target-specific gateway on every configured local address."""
     check_gateway(config, name, host_key)
-    session = resolve_session(config, name)
+    session = resolve_session(config, name, allow_disabled=config.session_backend.kind == "dtach")
     _secure_directory(config.hub.state_dir, "Hub state directory")
     xauth_dir = config.hub.state_dir / "xauth"
     _secure_directory(xauth_dir, "Xauthority directory")

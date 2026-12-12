@@ -139,3 +139,17 @@ test('SH17 reads templates on demand with a version tag and no request body', as
   assert.equal((await api.configuration('a+b')).etag, '"rev"')
   assert.deepEqual(urls, ['/api/v1/configurations/sessions', '/api/v1/configurations/sessions/a%2Bb'])
 })
+
+test('SH17 updates use the original quoted ETag and never retry a conflict', async () => {
+  const sent = []
+  const api = createApi('token', undefined, async (url, options) => {
+    sent.push([url, options.method, options.headers['If-Match'], JSON.parse(options.body)])
+    return { ok: false, status: 412 }
+  })
+  await assert.rejects(api.edit('sessions', 'lab', '"v1"', { init_profile: null }), { status: 412 })
+  await assert.rejects(api.edit('init-profiles', 'a+b', '"v2"', { commands: [] }), { status: 412 })
+  assert.deepEqual(sent, [
+    ['/api/v1/configurations/sessions/lab', 'PATCH', '"v1"', { init_profile: null }],
+    ['/api/v1/configurations/init-profiles/a%2Bb', 'PUT', '"v2"', { commands: [] }],
+  ])
+})

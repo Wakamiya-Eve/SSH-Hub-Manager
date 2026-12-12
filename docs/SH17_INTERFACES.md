@@ -1,6 +1,6 @@
 # SH17 · 配置接口与模块契约
 
-[功能与验收](SH17_CONFIGURATION.md) · [SH18 调用方](SH18_INTERFACES.md)　基线 `42fa1e48`。SH17-01 实现以下六个 GET 和只读快照。SH17-02 实现存储、版本冲突和独立开关，尚未开放 HTTP 写入。现有 `/api/v1/configured-sessions` 和 `/api/v1/sessions` 保留原用途和响应结构。
+[功能与验收](SH17_CONFIGURATION.md) · [SH18 调用方](SH18_INTERFACES.md)　基线 `42fa1e48`。SH17-01 实现以下六个 GET 和只读快照。SH17-02 实现存储、版本冲突和独立开关，SH17-03 开放表中 PATCH 和 PUT，仅允许 HTTPS。POST、DELETE 留待后续。现有 `/api/v1/configured-sessions` 和 `/api/v1/sessions` 保留原用途和响应结构。
 
 ## HTTP 与页面
 
@@ -30,6 +30,8 @@
 
 ## 变更契约
 
+入口严格区分省略与 null，拒绝字段类型转换。停用后仍有存活 Shell 时保留原监听。改模板端口前先停用模板或目标，改主机地址前先停用目标。变更前检查关联实例、systemd 服务与监听占用。只读检查失败返回 503。管理员手动启停，面板不代执行。
+
 全部写请求把读取时的 ETag 原样放入 `If-Match`。PATCH 至少一项，省略保持原值。名称按单一路径段编码，新名称匹配 `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`，Profile 保留字 `none` 禁用。端口为整数，SSH 1–65535，监听 1024–65535 且全配置唯一。
 
 | 方法和路径 | JSON 输入，字段类型见上例 |
@@ -54,8 +56,10 @@
 # config_store.py，expected 为去掉引号的 SHA-256
 def read(path: Path) -> Snapshot: ...  # config: HubConfig, revision: str
 def commit(path: Path, expected: str, change: Change) -> CommitResult: ...
-# Change 为上表白名单操作或 SH18 内部 AddTarget。结果含新 Snapshot、name、actions。
+# Change 为上表白名单操作或 SH18 内部 AddTarget。结果为 CommitResult(snapshot, mutation)，mutation 含 name、actions、created。
 ```
+
+`dashboard/edits.py` 的 `save(path, expected, Edit(name, body, backend)) -> CommitResult` 接受 SessionPatch、TargetPatch 或 ProfilePut。dtach 创建回调 `record_policy(name, logging, tap_id) -> None` 在生命周期锁内记录日志策略。旧实例缺少记录时从当前观察器判断，无法确定则显示未知。
 
 1. `models.Session.enabled: bool = True`，同时扩展 `config.py` 字段白名单。写入使用 `tomlkit>=0.13,<1`。内部 Change.apply(document, config) 返回 Mutation，受信操作在锁内校验引用并修改文档，HTTP 不接收原始 TOML。对可信目录中的固定旁路锁文件加排他锁，拒绝链接、非普通文件及属主异常。启用目标时先在锁外验证。同目录 `.lock` 与 `.bak` 均以配置文件全名为前缀。锁内重读版本和引用，保留注释及无关字段。自动选端口从 2201 向上跳过已配置及任一监听地址不可绑定的端口，部署时再次验证。
 2. 同目录 0600 临时文件由运行账号持有，调用 `load_config(tmp)` 和 `validate_runtime_namespaces(config)`。落盘前复核原版本，备份、fsync、原子替换、同步目录。按正式路径重读，不能把临时路径发布为 `source_path`。替换前失败保留原件，替换后异常返回 503 并重读磁盘。各请求取一致快照，外部 CLI 提交后下一请求刷新。人工编辑须协调停写。

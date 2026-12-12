@@ -1,0 +1,178 @@
+"""Whitelisted SH17 edits. SSH preflight precedes the locked compare-and-swap."""
+
+import errno
+import re
+import socket
+import subprocess
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+
+import tomlkit
+
+from ..backends import BackendError, SessionBackend
+from ..config import ConfigError, parse_config
+from ..config_store import Action, CommitResult, Conflict, Mutation, StaleRevision, commit
+from ..gateway.session_identity import describe_runtime_name
+from ..models import HubConfig, Session
+from ..preflight import preflight_target
+from .schemas import ProfileFields, ProfilePut, SessionPatch, TargetPatch
+
+
+def _port_free(config: HubConfig, port: int) -> None:
+    for host in config.hub.listen_hosts or (config.hub.listen_host,):
+        try:
+            with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as sock:
+                sock.bind((host, port))
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                raise Conflict("port_busy") from exc
+            raise
+
+
+def _require_stopped(config: HubConfig, session: Session) -> None:
+    if session.listen_port is None:
+        return
+    unit = f"ssh-hub-channel-gateway-dtach@{session.name}.service"
+    try:
+        result = subprocess.run(
+            ["systemctl", "show", "--property=ActiveState", "--value", unit],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=4, check=False,
+        )
+    except subprocess.SubprocessError as exc:
+        raise OSError("cannot inspect gateway") from exc
+    if result.returncode or not result.stdout.strip():
+        raise OSError("cannot inspect gateway")
+    if result.stdout.strip() not in {"inactive", "failed"}:
+        raise Conflict("gateway_running")
+    _port_free(config, session.listen_port)
+
+
+def _profile(doc, name: str, body: ProfileFields) -> None:
+    if name == "none" or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", name):
+        raise ConfigError("invalid profile name")
+    if "init_profiles" not in doc:
+        doc["init_profiles"] = tomlkit.table()
+    profiles = doc["init_profiles"]
+    if name not in profiles:
+        profiles[name] = tomlkit.table()
+    table = profiles[name]
+    if body.cwd is None:
+        table.pop("cwd", None)
+    else:
+        table["cwd"] = body.cwd
+    table["commands"] = body.commands
+    env = tomlkit.inline_table()
+    env.update(body.environment)
+    table["environment"] = env
+
+
+def _live(config, backend) -> set[str]:
+    try:
+        return {describe_runtime_name(config, row.name)[0] for row in backend.list_sessions()}
+    except BackendError as exc:
+        raise OSError("cannot inspect runtimes") from exc
+
+
+def _actions(session: Session, enabled: bool, live: set[str]) -> list[Action]:
+    port = session.listen_port
+    if port is None:
+        return []
+    if not enabled:
+        return [] if session.name in live else [Action(session.name, "disable", port)]
+    return [Action(session.name, verb, port) for verb in ("enable", "verify")]
+
+
+@dataclass(frozen=True)
+class Edit:
+    name: str
+    body: SessionPatch | TargetPatch | ProfilePut
+    backend: SessionBackend
+
+    def apply(self, document, config: HubConfig) -> Mutation:
+        body = self.body
+        if isinstance(body, ProfilePut):
+            users = [s.name for s in config.sessions.values() if s.init_profile == self.name]
+            if sorted(body.confirm_users) != sorted(users):
+                raise Conflict("profile_users_changed")
+            _profile(document, self.name, body)
+            return Mutation(self.name, created=self.name not in config.init_profiles)
+        if isinstance(body, SessionPatch):
+            return self._session(document, config, body)
+        return self._target(document, config, body)
+
+    def _session(self, doc, config, body: SessionPatch) -> Mutation:
+        session = config.sessions[self.name]
+        target = config.targets[session.target]
+        table = doc["sessions"][self.name]
+        if body.copy_profile:
+            new = body.copy_profile.name
+            if new in config.init_profiles:
+                raise Conflict("profile_exists")
+            _profile(doc, new, body.copy_profile)
+            table["init_profile"] = new
+            return Mutation(self.name)
+        actions = []
+        if body.listen_port is not None and body.listen_port != session.listen_port:
+            if session.enabled and target.enabled:
+                raise Conflict("disable_first")
+            if self.name in _live(config, self.backend):
+                raise Conflict("live_runtime")
+            if any(s.listen_port == body.listen_port for s in config.sessions.values()):
+                raise Conflict("port_busy")
+            _require_stopped(config, session)
+            _port_free(config, body.listen_port)
+            actions.append(Action(self.name, "verify", body.listen_port))
+        if body.enabled is not None and session.enabled != body.enabled:
+            if body.listen_port is not None and body.listen_port != session.listen_port:
+                raise Conflict("separate_activation")
+            if target.enabled:
+                actions.extend(_actions(session, body.enabled, _live(config, self.backend)))
+        for key, value in body.model_dump(exclude_unset=True).items():
+            if key == "init_profile" and value is not None and value not in config.init_profiles:
+                raise ConfigError("unknown profile")
+            table[key] = "none" if value is None else value
+        return Mutation(self.name, tuple(actions))
+
+    def _target(self, doc, config, body: TargetPatch) -> Mutation:
+        target = config.targets[self.name]
+        sessions = [s for s in config.sessions.values() if s.target == self.name]
+        actions = []
+        if body.enabled is None:
+            if target.enabled:
+                raise Conflict("disable_first")
+            if config.credential_providers[target.credential_provider].kind != "hub_local":
+                raise Conflict("agent_endpoint")
+            live = _live(config, self.backend)
+            if any(s.name in live for s in sessions):
+                raise Conflict("live_runtime")
+            for session in sessions:
+                _require_stopped(config, session)
+        elif target.enabled != body.enabled:
+            live = _live(config, self.backend)
+            for session in sessions:
+                if session.enabled:
+                    actions.extend(_actions(session, body.enabled, live))
+        doc["targets"][self.name].update(body.model_dump(exclude_unset=True))
+        return Mutation(self.name, tuple(actions))
+
+
+def save(path: Path, expected: str, edit: Edit) -> CommitResult:
+    if isinstance(edit.body, TargetPatch) and edit.body.enabled:
+        # Validate as enabled before passing even a single field to OpenSSH.
+        data = path.read_bytes()
+        if sha256(data).hexdigest() != expected:
+            raise StaleRevision
+        try:
+            doc = tomlkit.parse(data.decode("utf-8"))
+            doc["targets"][edit.name]["enabled"] = True
+        except KeyError as exc:
+            raise LookupError("unknown target") from exc
+        except tomlkit.exceptions.TOMLKitError as exc:
+            raise ConfigError("cannot edit TOML") from exc
+        candidate = parse_config(doc.as_string().encode("utf-8"), path)
+        target = candidate.targets[edit.name]
+        if candidate.credential_providers[target.credential_provider].kind == "hub_local":
+            if preflight_target(target, candidate).status != "connected":
+                raise Conflict("preflight_failed")
+    return commit(path, expected, edit)

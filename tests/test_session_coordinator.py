@@ -299,3 +299,14 @@ def test_coordinator_prepares_existing_session_before_restored_attach():
         ("attach", "lab"),
     ]
     assert runtime.attachments == ["lab"]
+
+
+def test_record_policy_is_bound_once_even_if_template_changes(logging_parts):
+    spec, runtime, tap, _, transcripts, _ = logging_parts
+    policies = []
+    coordinator = SessionCoordinator(runtime, tap, transcripts,
+                                     record_policy=lambda name, enabled: policies.append((name, enabled)))
+    for name, first, second in (("logged", spec, None), ("plain", None, spec)):
+        assert coordinator.ensure_session(name, lambda: ["ssh", "host"], log_spec=first)
+        assert not coordinator.ensure_session(name, lambda: pytest.fail("unexpected launch"), log_spec=second)
+    assert policies == [("logged", True), ("plain", False)]

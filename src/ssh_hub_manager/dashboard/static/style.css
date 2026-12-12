@@ -121,3 +121,17 @@ button:disabled { cursor: not-allowed; opacity: .48 }
 .commands { padding-left: 2em }
 .commands pre { padding: 10px 14px; margin: 8px 0 }
 .config-fields dd:empty::before { content: "（空字符串）"; color: var(--muted) }
+.editor input:not([type=checkbox]), .editor textarea, .editor select {
+  display: block; width: 100%; margin: 5px 0; padding: 8px 10px; border: 1px solid #c8d4e2;
+  border-radius: 7px; color: inherit; background: white; font: inherit; font-weight: 400;
+}
+.editor input[type=checkbox] { margin-left: 10px }
+.editor label { margin-top: 12px }
+.editor textarea { min-height: 72px; resize: vertical; font-family: ui-monospace, Consolas, monospace }
+.editor .variable { display: grid; grid-template-columns: 1fr 2fr auto; gap: 10px; align-items: center }
+.editor .variable label { min-width: 0 }
+.editor ol { padding-left: 26px }
+.editor li button { margin-right: 6px; font-size: 13px }
+@media (max-width: 620px) {
+  .editor .variable { display: block; border-bottom: 1px solid var(--line); padding-bottom: 10px }
+}

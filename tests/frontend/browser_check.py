@@ -302,3 +302,69 @@ commands = ["echo hello\necho world", "echo 2"]
         page.click("#logout")
         assert not page.locator("#templates tr").count() and not errors
         browser.close()
+
+
+def test_edit_configuration(configured):
+    path = configured[0]
+    path.write_text(path.read_text().replace('"tmux"', '"dtach"') + '''
+init_profile = "shared"
+[sessions.other]
+target = "test"
+init_profile = "shared"
+[init_profiles.shared]
+commands = ["first", "second"]
+''')
+    path.chmod(0o600)
+    backend = Mock()
+    backend.list_sessions.return_value = []
+    service = DashboardService(load_config(path), backend, path=path)
+    base = "https://127.0.0.1:8780"
+    token = "test-only-" + "a" * 32
+    errors = []
+    with TestClient(create_app(service, token), base_url=base, client=("127.0.0.1", 12345)) as http, \
+            sync_playwright() as pw:
+        def route(handler):
+            request = handler.request
+            headers = {k: v for k, v in request.headers.items()
+                       if k in ("authorization", "origin", "content-type", "if-match")}
+            res = http.request(request.method, request.url, headers=headers, content=request.post_data_buffer)
+            handler.fulfill(status=res.status_code, headers=dict(res.headers), body=res.content)
+
+        browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE"))
+        page = browser.new_page()
+        page.set_default_timeout(6000)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", route)
+        page.goto(base)
+        page.fill("#token", token)
+        page.click("#login button")
+        page.click("#config-tab")
+        page.locator("#templates button").first.click()
+        page.get_by_text("编辑初始化", exact=True).click()
+        page.get_by_label("新配置名称").fill("own")
+        page.get_by_text("添加变量").click()
+        page.get_by_label("变量名").fill("MODE")
+        page.get_by_label("变量值").fill("<test>")
+        page.get_by_text("下移").first.click()
+        page.get_by_text("保存修改").click()
+        page.wait_for_selector("#title:has-text('配置已保存')")
+        config = load_config(path)
+        assert config.init_profiles["own"].commands == ("second", "first")
+        assert config.init_profiles["own"].environment == {"MODE": "<test>"}
+        assert config.sessions["other"].init_profile == "shared"
+        page.get_by_text("重新查看详情").click()
+        page.get_by_text("编辑模板", exact=True).click()
+        page.get_by_label("记录新终端日志").uncheck()
+        page.get_by_text("保存修改").click()
+        page.wait_for_selector("#title:has-text('配置已保存')")
+        assert not load_config(path).sessions["test-default"].logging
+        page.get_by_text("重新查看详情").click()
+        page.get_by_text("编辑目标", exact=True).click()
+        page.get_by_label("启用目标").uncheck()
+        path.write_text(path.read_text() + "\n# external change\n")
+        page.get_by_text("保存修改").click()
+        page.wait_for_selector(".editor [role=alert]:has-text('配置已变化')")
+        assert not page.get_by_label("启用目标").is_checked()
+        assert load_config(path).targets["test"].enabled
+        assert not errors
+        browser.close()
