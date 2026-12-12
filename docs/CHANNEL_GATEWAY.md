@@ -26,6 +26,24 @@ The protocol gateway is independent of the persistence backend. It does not sele
 | X11 | AsyncSSH creates the frontend X11 proxy and Xauthority entry; downstream OpenSSH uses -X | Target X11 channels return through the Hub proxy to the frontend client |
 | Agent request | AsyncSSH exposes the frontend agent socket; the existing forwarded_agent provider may use it for Hub-to-target authentication | The agent is not forwarded a second time from the target to another SSH endpoint |
 
+## PTY attribute propagation contract
+
+The frontend SSH PTY request is a set of related attributes, not just a request
+to allocate a terminal device. Preserve each attribute across the Gateway,
+persistent Runtime and downstream SSH boundary:
+
+| Frontend PTY attribute | Gateway handling | Downstream behavior |
+|---|---|---|
+| Terminal type (`TERM`) | `pty_requested(term_type, ...)` stores the client's exact terminal type; the PTY child environment exports it as `TERM`. | Managed dtach sessions explicitly pass the caller's `TERM` through the transient systemd user service with `systemd-run --setenv=TERM`; downstream OpenSSH then uses it for the target PTY request. Never hard-code `xterm` or use a stale user-manager value. |
+| Character and pixel dimensions (`term_size`) | The initial dimensions are applied to the Hub PTY with `TIOCSWINSZ`; later SSH window-change requests update that PTY. | Dtach's `-r winch` attach mode propagates the selected PTY size and SIGWINCH to the foreground process. |
+| Terminal modes (`term_modes`) | The modes received in the PTY request are applied to the Hub PTY slave before the dispatcher starts. | The downstream interactive process runs through that PTY; mode handling must remain consistent with the frontend request. |
+| Input data and control sequences | AsyncSSH channel data is queued and written to the PTY; the Gateway does not split pasted text into shell commands or interpret terminal escape sequences. | Bracketed-paste markers and other terminal control bytes remain part of the terminal input stream and are handled by the terminal application/line discipline. |
+
+This contract applies independently of the selected persistence backend. A
+change to systemd service launch, dtach attach, PTY setup or channel input must
+not preserve window dimensions while silently dropping the terminal type or
+other PTY attributes.
+
 ssh -L, ssh -D, ssh -W and ProxyJump-style direct channels use direct-tcpip. Dynamic SOCKS is therefore handled by the same channel mapping; there is no separate SOCKS server in the Hub.
 
 ## Authorization and trust

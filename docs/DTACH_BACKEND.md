@@ -68,6 +68,15 @@ sudo loginctl enable-linger ssh-hub
 
 Replace \`ssh-hub\` with the actual Hub runtime account. Run \`ssh-hub deploy-check\` as that account. The generated listener preflight invokes \`backend-ready\` as the runtime user, not root. The runtime derives \`XDG_RUNTIME_DIR=/run/user/UID\` and the user bus address from its own UID.
 
+For interactive sessions, the transient dtach service must receive the
+frontend PTY's terminal type. systemd services do not automatically inherit
+the environment of the process which invoked `systemd-run`, so the session
+launcher explicitly uses `--setenv=TERM` when TERM is present in the caller's
+environment. This copies the current session value into that service; it does
+not hard-code `xterm` or modify the systemd user manager's global environment.
+The recorder/observer service is not an interactive terminal and does not
+need this setting.
+
 Manual mode (\`hub.require_backend_service = false\`) starts detached dtach masters and recorder workers directly. It is suitable for manual operation; use managed mode when listener restarts must be isolated by systemd.
 
 ## Configuration

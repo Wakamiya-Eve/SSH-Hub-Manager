@@ -391,20 +391,32 @@ class DtachSessionRuntime:
         command = [self.executable, "-N", str(socket_path), "-r", "winch", *argv]
         if self.require_running:
             unit = self.session_unit_name(name)
+            # A transient systemd user service does not inherit the caller's
+            # environment by default. TERM is part of the frontend PTY request;
+            # explicitly copy this session's value so downstream OpenSSH can
+            # request the same terminal type on the target.
+            service_env = self._env()
+            systemd_argv = [
+                self.systemd_run,
+                "--user",
+                f"--unit={unit}",
+                "--collect",
+                "--no-block",
+            ]
+            if "TERM" in service_env:
+                # With no explicit value, systemd-run copies TERM from its
+                # own environment (service_env), without hard-coding a type.
+                systemd_argv.append("--setenv=TERM")
+            systemd_argv.extend([
+                "--property=KillMode=control-group",
+                "--property=UMask=0077",
+                "--",
+                *command,
+            ])
             try:
                 result = self._run(
-                    [
-                        self.systemd_run,
-                        "--user",
-                        f"--unit={unit}",
-                        "--collect",
-                        "--no-block",
-                        "--property=KillMode=control-group",
-                        "--property=UMask=0077",
-                        "--",
-                        *command,
-                    ],
-                    env=self._env(),
+                    systemd_argv,
+                    env=service_env,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,

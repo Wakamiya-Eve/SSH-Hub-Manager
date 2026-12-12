@@ -161,6 +161,74 @@ def test_managed_dtach_runtime_create_once_list_and_terminate(tmp_path):
     assert runtime.list_sessions() == ()
 
 
+@pytest.mark.parametrize("term", ["xterm", "xterm-256color", "screen-256color"])
+def test_managed_dtach_runtime_forwards_frontend_term_to_transient_service(
+    tmp_path, monkeypatch, term
+):
+    class CapturingSystemd(FakeSystemd):
+        def __init__(self):
+            super().__init__()
+            self.launch_argv = None
+            self.launch_env = None
+
+        def __call__(self, argv, **kwargs):
+            if Path(argv[0]).name == "systemd-run":
+                self.launch_argv = list(argv)
+                self.launch_env = dict(kwargs["env"])
+            return super().__call__(argv, **kwargs)
+
+    monkeypatch.setenv("TERM", term)
+    fake = CapturingSystemd()
+    runtime = DtachSessionRuntime(
+        tmp_path,
+        which=lambda name: f"/usr/bin/{name}",
+        run=fake,
+        require_running=True,
+    )
+
+    assert runtime.ensure_session("lab", lambda: ["/usr/bin/ssh", "user@host"])
+    assert fake.launch_argv is not None
+    assert fake.launch_env is not None
+    assert fake.launch_env["TERM"] == term
+    assert fake.launch_argv.count("--setenv=TERM") == 1
+    assert fake.launch_argv.index("--setenv=TERM") < fake.launch_argv.index("--")
+
+    runtime.terminate("lab")
+
+
+def test_managed_dtach_runtime_does_not_invent_term_for_missing_caller_value(
+    tmp_path, monkeypatch
+):
+    class CapturingSystemd(FakeSystemd):
+        def __init__(self):
+            super().__init__()
+            self.launch_argv = None
+            self.launch_env = None
+
+        def __call__(self, argv, **kwargs):
+            if Path(argv[0]).name == "systemd-run":
+                self.launch_argv = list(argv)
+                self.launch_env = dict(kwargs["env"])
+            return super().__call__(argv, **kwargs)
+
+    monkeypatch.delenv("TERM", raising=False)
+    fake = CapturingSystemd()
+    runtime = DtachSessionRuntime(
+        tmp_path,
+        which=lambda name: f"/usr/bin/{name}",
+        run=fake,
+        require_running=True,
+    )
+
+    assert runtime.ensure_session("lab", lambda: ["/usr/bin/ssh", "user@host"])
+    assert fake.launch_argv is not None
+    assert fake.launch_env is not None
+    assert "--setenv=TERM" not in fake.launch_argv
+    assert "TERM" not in fake.launch_env
+
+    runtime.terminate("lab")
+
+
 def test_managed_dtach_runtime_rolls_back_when_post_create_hook_fails(tmp_path):
     fake = FakeSystemd()
     runtime = DtachSessionRuntime(
