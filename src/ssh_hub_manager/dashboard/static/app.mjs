@@ -197,14 +197,21 @@ function confirmDelete(resource, label, name, etag) {
     element('p', '保留密钥、主机指纹和历史日志。'), actionBar(confirm, 'danger'))
 }
 
-async function resourceDialog() {
+async function resourceDialog(creating = false) {
   const state = current
   const loading = element('p', '正在读取配置…')
-  showDetail('目标与初始化配置', loading)
+  showDetail(creating ? '新增模板' : '目标与初始化配置', loading)
   try {
     const [targets, profiles] = await Promise.all([state.api.targets(), state.api.profiles()])
     if (current !== state || !dialog.open || !loading.isConnected) return
     if (targets.etag !== profiles.etag) throw Error('配置已变化，请重新打开。')
+    if (creating) {
+      if (!targets.data.length) {
+        loading.textContent = '尚无可复用的目标，请先在 Hub 纳管主机。'
+        return
+      }
+      return openEditor('template', { targets: targets.data, profiles: profiles.data }, targets.etag)
+    }
     const content = element('div')
     for (const [resource, label, result] of [['targets', '目标', targets], ['init-profiles', '初始化配置', profiles]]) {
       content.append(element('h3', label))
@@ -225,12 +232,12 @@ async function resourceDialog() {
 
 async function openEditor(kind, detail, etag) {
   const state = current
-  const name = detail.session.name
+  const name = detail.session?.name
   const loading = element('p', '正在准备编辑器…')
   const titles = { session: '编辑模板', target: '编辑目标', profile: '编辑初始化' }
-  showDetail(titles[kind] + ' · ' + name, loading)
-  const back = () => configurationDialog(name, etag)
-  let profiles = []
+  showDetail(name ? titles[kind] + ' · ' + name : '新增模板', loading)
+  const back = () => name ? configurationDialog(name, etag) : dialog.close()
+  let profiles = detail.profiles ?? []
   if (kind === 'session') {
     try {
       const result = await state.api.profiles()
@@ -248,7 +255,9 @@ async function openEditor(kind, detail, etag) {
     form.inert = true
     byId('dismiss').disabled = true
     try {
-      const result = await state.api.edit(resource, key, etag, fields)
+      const result = kind === 'template'
+        ? await state.api.createTemplate(etag, fields)
+        : await state.api.edit(resource, key, etag, fields)
       if (state !== current) return
       state.refreshConfigurations()
       const tasks = element('ol')
@@ -260,7 +269,7 @@ async function openEditor(kind, detail, etag) {
       const message = tasks.childElementCount ? '管理员待办，面板未执行服务操作。' :
         '已保存配置，现有终端不受影响。'
       showDetail('配置已保存', element('p', message), tasks,
-        button('重新查看详情', () => configurationDialog(name, result.etag)))
+        button('重新查看详情', () => configurationDialog(name ?? key, result.etag)))
     } catch (error) {
       if (current !== state) return
       const message = error.status ? errorMessage(error) : '未能确认保存结果，请先重新读取，避免重复提交。'
@@ -573,8 +582,10 @@ byId('login').addEventListener('submit', event => {
 byId('logout').addEventListener('click', () => logout())
 byId('config-tab').addEventListener('click', () => switchView(true))
 byId('overview-tab').addEventListener('click', () => switchView(false))
+byId('new-template').hidden = !secure
+byId('new-template').addEventListener('click', () => resourceDialog(true))
 byId('resources').hidden = !secure
-byId('resources').addEventListener('click', resourceDialog)
+byId('resources').addEventListener('click', () => resourceDialog())
 byId('refresh-config').addEventListener('click', () => current.refreshConfigurations())
 byId('create').addEventListener('click', createDialog)
 byId('refresh').addEventListener('click', refreshAll)

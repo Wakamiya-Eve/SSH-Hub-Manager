@@ -12,6 +12,7 @@ export function createApi(token, signal, send = fetch) {
         422: '请检查填写的字段、引用和配置格式', 503: '本地资源暂不可用，请核对保存结果' }
       if (versioned && response.status === 409) {
         const reasons = {
+          name_reserved: '模板名已使用、已退役或与保留的实例名称冲突',
           live_runtime: '仍有存活终端，请先关闭相关实例',
           disable_first: '请先停用相关模板或目标', in_use: '仍有模板引用，请先解除引用',
           separate_activation: '请分开保存启停和端口修改',
@@ -33,6 +34,13 @@ export function createApi(token, signal, send = fetch) {
     sessions: () => request('sessions'),
     configurations: () => request('configurations/sessions', {}, true),
     configuration: name => request('configurations/sessions/' + encodeURIComponent(name), {}, true),
+    createTemplate: (etag, fields) => {
+      if (!etag) throw new Error('Invalid configuration request')
+      return request('configurations/sessions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': etag },
+        body: JSON.stringify(fields),
+      }, true)
+    },
     targets: () => request('configurations/targets', {}, true),
     remove: (resource, name, etag) => {
       if (!['sessions', 'targets', 'init-profiles'].includes(resource) || !etag) {

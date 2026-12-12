@@ -153,3 +153,17 @@ test('SH17 updates use the original quoted ETag and never retry a conflict', asy
     ['/api/v1/configurations/init-profiles/a%2Bb', 'PUT', '"v2"', { commands: [] }],
   ])
 })
+
+test('template creation and deletion are versioned and separate from runtime requests', async () => {
+  const sent = []
+  const api = createApi('test', undefined, async (url, options) => {
+    sent.push([url, options.method, options.headers['If-Match'], options.body])
+    return { ok: true, json: async () => ({}), headers: new Headers({ ETag: '"next"' }) }
+  })
+  const created = await api.createTemplate('"start"', { name: 'new', listen_port: null })
+  await api.remove('sessions', 'new', created.etag)
+  assert.deepEqual(sent, [
+    ['/api/v1/configurations/sessions', 'POST', '"start"', '{"name":"new","listen_port":null}'],
+    ['/api/v1/configurations/sessions/new', 'DELETE', '"next"', undefined],
+  ])
+})

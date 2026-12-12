@@ -34,6 +34,28 @@ function choice(parent, label, options, selected) {
   return select
 }
 
+function templateForm(form, { targets }, profiles) {
+  const name = field(form, '模板名称', '')
+  name.required = true
+  name.pattern = '[A-Za-z0-9_][A-Za-z0-9_\\-]{0,63}'
+  name.placeholder = '例如 lab-work'
+  const target = choice(form, '已有目标', targets.map(t =>
+    [t.name, t.name + ' · ' + t.user + '@' + t.host + (t.enabled ? '' : ' · 停用')]), targets[0].name)
+  const profile = choice(form, '初始化配置', [['', '无 · 使用默认 Shell'],
+    ...profiles.map(p => [p.name, p.name])], '')
+  const enabled = field(form, '启用模板', true, 'checkbox')
+  const logging = field(form, '记录新终端日志', true, 'checkbox')
+  const port = field(form, 'Gateway 监听端口', '', 'number')
+  port.min = 1024
+  port.max = 65535
+  port.placeholder = '留空从 2201 起自动分配'
+  form.append(node('small', '复用目标的凭据。停用目标下的模板不能创建连接。保存不会启动终端或监听，端口需在部署时复核。'))
+  return () => ['sessions', name.value, {
+    name: name.value, target: target.value, init_profile: profile.value || null,
+    enabled: enabled.checked, logging: logging.checked, listen_port: port.value ? Number(port.value) : null,
+  }]
+}
+
 function sessionForm(form, { session, target }, profiles) {
   const enabled = field(form, '启用模板', session.enabled, 'checkbox')
   const logging = field(form, '记录新终端日志', session.logging, 'checkbox')
@@ -156,10 +178,10 @@ export function editor(kind, detail, profiles, save, back) {
   const form = node('form')
   form.className = 'editor'
   form.autocomplete = 'off'
-  const collect = { session: sessionForm, target: targetForm, profile: profileForm }[kind](form, detail, profiles)
+  const collect = { template: templateForm, session: sessionForm, target: targetForm, profile: profileForm }[kind](form, detail, profiles)
   const error = node('p')
   error.setAttribute('role', 'alert')
-  const submit = node('button', '保存修改')
+  const submit = node('button', kind === 'template' ? '保存模板' : '保存修改')
   submit.className = 'primary'
   const controls = node('div')
   controls.className = 'actions confirm'

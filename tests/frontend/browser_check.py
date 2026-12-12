@@ -384,5 +384,21 @@ commands = ["first", "second"]
         page.get_by_text("确认删除", exact=True).click()
         page.wait_for_selector("#title:has-text('已删除初始化配置')")
         assert set(load_config(path).init_profiles) == {"own"}
+        page.click("#dismiss")
+        page.click("#new-template")
+        page.get_by_label("模板名称").fill("other")
+        page.get_by_role("combobox", name="初始化配置").select_option("own")
+        page.get_by_text("保存模板", exact=True).click()
+        page.wait_for_selector(".editor [role=alert]:has-text('已退役')")
+        assert page.get_by_label("模板名称").input_value() == "other"
+        page.get_by_label("模板名称").fill("extra-lab")
+        page.get_by_text("保存模板", exact=True).click()
+        page.wait_for_selector("#title:has-text('配置已保存')")
+        new = load_config(path).sessions["extra-lab"]
+        assert new.target == "test" and new.init_profile == "own" and new.listen_port >= 2201
+        assert "ssh-hub-channel-gateway-dtach@extra-lab.service" in page.locator("#detail").inner_text()
+        page.get_by_text("重新查看详情").click()
+        page.wait_for_selector("#title:has-text('extra-lab')")
+        backend.coordinator.ensure_session.assert_not_called()
         assert not errors
         browser.close()

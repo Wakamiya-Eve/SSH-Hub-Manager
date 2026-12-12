@@ -148,6 +148,7 @@ def test_configuration_auth_origin_and_methods(templates):
             for method in ("POST", "PATCH", "PUT", "DELETE"):
                 edit = (method == "PATCH" and suffix in {"/sessions/plain", "/targets/lab"}) or (
                     method == "PUT" and suffix == "/init-profiles/dev")
+                edit |= method == "POST" and suffix == "/sessions"
                 delete = method == "DELETE" and suffix.count("/") == 2
                 assert http.request(method, url).status_code == (428 if delete else 422 if edit else 405)
         for resource in ("sessions", "targets", "init-profiles"):

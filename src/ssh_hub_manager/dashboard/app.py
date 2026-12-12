@@ -19,7 +19,7 @@ from .edits import Delete, Edit, save
 from .schemas import (
     Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview,
     ProfileView, SessionDetail, SessionView, TargetView,
-    EditResult, ProfilePut, SessionPatch, TargetPatch,
+    EditResult, ProfilePut, SessionPatch, TargetPatch, TemplateCreate,
 )
 from .service import ConfigurationView, DashboardService
 
@@ -230,6 +230,10 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
         response.headers["ETag"] = f'"{result.snapshot.revision}"'
         response.status_code = 201 if result.mutation.created else 200
         return dict(name=result.mutation.name, actions=result.mutation.actions)
+
+    @app.post(config_root + "/sessions", response_model=EditResult, status_code=201)
+    def create_template(request: Request, response: Response, body: TemplateCreate):
+        return change(request, response, body.name, body)
 
     async def empty_body(request: Request):
         if await request.body():

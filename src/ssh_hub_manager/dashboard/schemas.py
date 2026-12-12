@@ -111,6 +111,15 @@ class EditBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class TemplateCreate(EditBody):
+    name: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
+    target: str
+    enabled: bool
+    logging: bool
+    init_profile: str | None
+    listen_port: int | None = Field(ge=1024, le=65535)
+
+
 class ProfileFields(EditBody):
     cwd: str | None
     environment: dict[str, str]

@@ -21,7 +21,7 @@ FIELDS = dict(cwd=None, environment={"LANG": "C", "EMPTY": ""}, commands=["echo 
 
 
 @pytest.fixture
-def site(configured):
+def site(configured, request):
     path = configured[0]
     path.write_text(path.read_text().replace('"tmux"', '"dtach"') + '''
 listen_port = 2222
@@ -35,6 +35,10 @@ commands = []
 [init_profiles.work.environment]
 OLD = "gone"
 ''')
+    if getattr(request, "param", None) == "multi":
+        path.write_text(path.read_text().replace(
+            'listen_host = "127.0.0.1"', 'listen_hosts = ["127.0.0.1", "127.0.0.2"]'
+        ))
     path.chmod(0o600)
     backend = Mock()
     backend.list_sessions.return_value = []
@@ -293,3 +297,176 @@ def test_delete_serializes_against_runtime_creation(site):
         with pytest.raises(ValueError, match="unknown configured session"):
             creation.result()
     backend.coordinator.ensure_session.assert_not_called()
+
+
+TEMPLATES = ROOT + "/sessions"
+NEW = dict(name="fresh", target="test", enabled=True, logging=False, init_profile=None, listen_port=None)
+
+
+def add(http, tag=None, **fields):
+    tag = tag or http.get(TEMPLATES).headers["etag"]
+    return http.post(TEMPLATES, json={**NEW, **fields}, headers={"If-Match": tag})
+
+
+def test_create_requires_complete_whitelisted_body_and_version(site):
+    http, path, _ = site
+    old = path.read_bytes()
+    assert http.post(TEMPLATES, json=NEW).status_code == 428
+    assert http.post("http://127.0.0.1:8780" + TEMPLATES, json=NEW).status_code == 403
+    tag = http.get(TEMPLATES).headers["etag"]
+    for field in NEW:
+        body = NEW.copy()
+        del body[field]
+        assert http.post(TEMPLATES, json=body, headers={"If-Match": tag}).status_code == 422
+    for invalid in (dict(target="unknown"), dict(target="test "), dict(init_profile="missing"),
+                    dict(init_profile="none"), dict(enabled=1), dict(listen_port="3001"),
+                    dict(listen_port=1023), dict(listen_port=65536), dict(name="../bad"),
+                    dict(backend="dtach"), dict(identity_file="/private"), dict(password="private")):
+        assert add(http, **invalid).status_code == 422
+    assert path.read_bytes() == old
+
+
+def test_create_never_adopts_live_or_retired_identity(site, monkeypatch):
+    from ssh_hub_manager.gateway import session_identity
+
+    http, path, backend = site
+    write(http, ROOT + "/sessions/other", {"enabled": False})
+    assert remove(http, ROOT + "/sessions/other").status_code == 200
+    old = path.read_bytes()
+    for name in ["test-default", "other", runtime_name_for_session_id("x", "0" * 32)]:
+        assert add(http, name=name).json()["detail"] == "name_reserved"
+    for name in ["fresh", runtime_name_for_session_id("fresh", "e" * 32)]:
+        backend.list_sessions.return_value = [SessionState(name, 0)]
+        assert add(http).json()["detail"] == "live_runtime"
+    prefix = session_identity._runtime_prefix
+    monkeypatch.setattr(session_identity, "_runtime_prefix",
+                        lambda name: prefix("other" if name == "fresh" else name))
+    assert add(http).json()["detail"] == "name_reserved"
+    assert path.read_bytes() == old
+
+
+def test_create_auto_skips_disabled_and_busy_ports_and_reloads(site, monkeypatch):
+    http, path, backend = site
+    write(http, SESSION, {"enabled": False})
+    path.write_text(path.read_text().replace("listen_port = 2222", "listen_port = 2201"))
+    tag = http.get(TEMPLATES).headers["etag"]
+    probe = Mock(side_effect=[edits.Conflict("port_busy"), None])
+    monkeypatch.setattr(edits, "_port_free", probe)
+    assert add(http, listen_port=2201).status_code == 409
+    result = add(http, tag, init_profile="work")
+    assert [call.args[1] for call in probe.call_args_list] == [2202, 2203]
+    assert result.status_code == 201 and result.headers["etag"] != tag
+    assert result.json() == {"name": "fresh", "actions": [
+        {"session": "fresh", "action": action, "listen_port": 2203} for action in ("enable", "verify")]}
+    assert add(http, tag, name="second").status_code == 412
+    detail = http.get(TEMPLATES + "/fresh")
+    assert detail.headers["etag"] == result.headers["etag"]
+    assert detail.json()["session"] == dict(NEW, listen_port=2203, backend="dtach", init_profile="work")
+    assert load_config(path).sessions["fresh"].listen_port == 2203
+    backend.coordinator.ensure_session.assert_not_called()
+
+
+@pytest.mark.parametrize("site", ["multi"], indirect=True)
+def test_create_inactive_and_check_all_interfaces(site):
+    import socket
+
+    http, path, _ = site
+    write(http, TARGET, {"enabled": False})
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.2", 0))
+        port = reserved.getsockname()[1]
+        assert add(http, listen_port=port).json()["detail"] == "port_busy"
+    result = add(http, listen_port=port)
+    assert result.status_code == 201 and not result.json()["actions"]
+    detail = http.get(TEMPLATES + "/fresh").json()
+    assert detail["session"] == dict(NEW, listen_port=port, backend="dtach")
+    assert detail["unavailable_reason"] == "target_disabled"
+    assert detail["listen_hosts"] == ["127.0.0.1", "127.0.0.2"]
+    assert remove(http, TEMPLATES + "/absent").status_code == 404
+
+
+def test_create_with_empty_template_list_and_unavailable_probe(site, monkeypatch):
+    http, path, _ = site
+    path.write_text(path.read_text().split("[sessions.test-default]")[0])
+    assert http.get(TEMPLATES).json() == []
+    with monkeypatch.context() as m:
+        m.setattr(edits, "_port_free", Mock(side_effect=OSError))
+        assert add(http).status_code == 503
+        assert http.get(TEMPLATES).json() == []
+    assert add(http, enabled=False).json()["actions"] == []
+    assert http.get(TEMPLATES + "/fresh").json()["unavailable_reason"] == "session_disabled"
+
+
+@pytest.mark.parametrize("site", ["multi"], indirect=True)
+def test_added_template_serves_both_addresses_exec_sftp_and_stops(site, configured, tmp_path):
+    """Exercise a disposable two-hop SSH route without touching systemd or a real target."""
+    import asyncio
+    import os
+    import pwd
+    import socket
+
+    import asyncssh
+    from ssh_hub_manager.gateway.channel_gateway import serve_gateway
+
+    http, path, _ = site
+    _, config, identity, known_hosts = configured
+    host, target, client, outbound = [asyncssh.generate_private_key("ssh-ed25519") for _ in range(4)]
+    host_file = tmp_path / "hub_host"
+    host_file.write_bytes(host.export_private_key())
+    host_file.chmod(0o600)
+    config.client_auth.authorized_keys_file.write_bytes(client.export_public_key())
+    identity.write_bytes(outbound.export_private_key())
+    auth = tmp_path / "target_keys"
+    auth.write_bytes(outbound.export_public_key())
+    root = tmp_path / "files"
+    root.mkdir()
+    (root / "marker").write_bytes(b"sh17")
+
+    async def respond(process):
+        process.stdout.write(process.command.encode())
+        process.exit(0)
+
+    async def run():
+        async with asyncssh.listen(
+            "127.0.0.1", 0, server_host_keys=[target], authorized_client_keys=str(auth),
+            encoding=None, rdns_lookup=False, process_factory=respond,
+            sftp_factory=lambda channel: asyncssh.SFTPServer(channel, chroot=str(root)),
+        ) as server:
+            path.write_text(path.read_text().replace("192.0.2.10", "127.0.0.1")
+                            .replace("port = 22\n", f"port = {server.get_port()}\n"))
+            known_hosts.write_bytes(f"[127.0.0.1]:{server.get_port()} ".encode() + target.export_public_key())
+            with socket.socket() as free:
+                free.bind(("127.0.0.1", 0))
+                port = free.getsockname()[1]
+            result = await asyncio.to_thread(add, http, listen_port=port)
+            assert result.status_code == 201
+            saved = load_config(path)
+            gateway = asyncio.create_task(serve_gateway(saved, "fresh", host_file))
+            try:
+                user = pwd.getpwuid(os.geteuid()).pw_name
+                for address in saved.hub.listen_hosts:
+                    while True:
+                        if gateway.done():
+                            await gateway
+                            pytest.fail("gateway stopped")
+                        try:
+                            conn = await asyncssh.connect(
+                                address, port=port, username=user, client_keys=[client], agent_path=None,
+                                known_hosts=([host.convert_to_public()], [], []), config=None, encoding=None,
+                            )
+                            break
+                        except ConnectionRefusedError:
+                            await asyncio.sleep(0.02)
+                    async with conn:
+                        assert (await conn.run("sh17", check=True)).stdout == b"sh17"
+                        async with conn.start_sftp_client() as files:
+                            async with files.open("marker", "rb") as marker:
+                                assert await marker.read() == b"sh17"
+            finally:
+                gateway.cancel()
+                await asyncio.gather(gateway, return_exceptions=True)
+            for address in saved.hub.listen_hosts:
+                with pytest.raises(ConnectionRefusedError):
+                    await asyncio.open_connection(address, port)
+
+    asyncio.run(asyncio.wait_for(run(), 25))

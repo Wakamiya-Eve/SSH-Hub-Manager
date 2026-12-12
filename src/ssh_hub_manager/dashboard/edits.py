@@ -1,10 +1,11 @@
 """Whitelisted SH17 edits. SSH preflight precedes the locked compare-and-swap."""
 
 import errno
+import ipaddress
 import re
 import socket
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 
@@ -13,14 +14,19 @@ import tomlkit
 from ..backends import BackendError, SessionBackend
 from ..config import ConfigError, parse_config
 from ..config_store import Action, CommitResult, Conflict, Mutation, StaleRevision, commit
-from ..gateway.session_identity import describe_runtime_name
+from ..gateway.session_identity import (
+    SessionIdentityError, describe_runtime_name, validate_runtime_namespaces,
+)
 from ..models import HubConfig, Session
 from ..preflight import preflight_target
-from .schemas import ProfileFields, ProfilePut, SessionPatch, TargetPatch
+from .schemas import ProfileFields, ProfilePut, SessionPatch, TargetPatch, TemplateCreate
 
 
 def _port_free(config: HubConfig, port: int) -> None:
     for host in config.hub.listen_hosts or (config.hub.listen_host,):
+        address = ipaddress.ip_address(host)
+        if address.is_unspecified or address.is_multicast or "%" in host:
+            raise ConfigError("invalid gateway address")
         try:
             with socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET) as sock:
                 sock.bind((host, port))
@@ -28,6 +34,20 @@ def _port_free(config: HubConfig, port: int) -> None:
             if exc.errno == errno.EADDRINUSE:
                 raise Conflict("port_busy") from exc
             raise
+
+
+def _allocate_port(config: HubConfig, requested: int | None) -> int:
+    used = {session.listen_port for session in config.sessions.values()}
+    candidates = (requested,) if requested is not None else range(2201, 65536)
+    for port in candidates:
+        if port in used:
+            continue
+        try:
+            _port_free(config, port)
+        except Conflict:
+            continue
+        return port
+    raise Conflict("port_busy")
 
 
 def _require_stopped(config: HubConfig, session: Session) -> None:
@@ -69,7 +89,8 @@ def _profile(doc, name: str, body: ProfileFields) -> None:
 
 def _live(config, backend) -> set[str]:
     try:
-        return {describe_runtime_name(config, row.name)[0] for row in backend.list_sessions()}
+        return {name for row in backend.list_sessions()
+                if (name := describe_runtime_name(config, row.name)[0]) is not None}
     except BackendError as exc:
         raise OSError("cannot inspect runtimes") from exc
 
@@ -91,11 +112,13 @@ class Delete:
 @dataclass(frozen=True)
 class Edit:
     name: str
-    body: SessionPatch | TargetPatch | ProfilePut | Delete
+    body: SessionPatch | TargetPatch | ProfilePut | Delete | TemplateCreate
     backend: SessionBackend
 
     def apply(self, document, config: HubConfig) -> Mutation:
         body = self.body
+        if isinstance(body, TemplateCreate):
+            return self._create(document, config, body)
         if isinstance(body, Delete):
             return self._delete(document, config, body.table)
         if isinstance(body, ProfilePut):
@@ -107,6 +130,38 @@ class Edit:
         if isinstance(body, SessionPatch):
             return self._session(document, config, body)
         return self._target(document, config, body)
+
+    def _create(self, doc, config: HubConfig, body: TemplateCreate) -> Mutation:
+        if config.session_backend.kind != "dtach" or body.name != self.name:
+            raise ConfigError("invalid template")
+        if self.name in config.sessions or self.name in config.retired_sessions:
+            raise Conflict("name_reserved")
+        if body.target != body.target.strip() or body.target not in config.targets:
+            raise ConfigError("unknown target")
+        if body.init_profile is not None and (
+            body.init_profile == "none" or body.init_profile not in config.init_profiles
+        ):
+            raise ConfigError("unknown profile")
+        port = _allocate_port(config, body.listen_port)
+        session = Session(**body.model_dump(exclude={"listen_port"}), backend="dtach", listen_port=port)
+        candidate = replace(config, sessions={**config.sessions, self.name: session})
+        try:
+            validate_runtime_namespaces(candidate)
+        except SessionIdentityError as exc:
+            raise Conflict("name_reserved") from exc
+        # An orphan from an out-of-band TOML edit must never become this template's shell.
+        live = _live(candidate, self.backend)
+        if self.name in live:
+            raise Conflict("live_runtime")
+        if "sessions" not in doc:
+            doc["sessions"] = tomlkit.table()
+        doc["sessions"][self.name] = dict(
+            target=session.target, enabled=session.enabled, logging=session.logging,
+            init_profile=session.init_profile or "none", listen_port=port,
+        )
+        active = session.enabled and config.targets[session.target].enabled
+        actions = tuple(_actions(session, True, live)) if active else ()
+        return Mutation(self.name, actions, created=True)
 
     def _delete(self, doc, config, table: str) -> Mutation:
         name = self.name
