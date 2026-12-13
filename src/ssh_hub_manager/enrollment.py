@@ -1,17 +1,27 @@
-"""SH18 trust checks. Probing never authenticates or publishes a target."""
+"""SH18 host trust, one-time enrollment, independent verification and recovery."""
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import asdict, dataclass
+import getpass
 import json
+import re
 import secrets
+import warnings
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from threading import Lock
 from time import monotonic
 
 import asyncssh
 
-from .key_store import HostPin, KeyStore, host_token
+from . import config_store, enrollment_remote
+from .backends import BackendError
+from .config_store import Conflict, StaleRevision
+from .enrollment_config import EnrollmentSpec, Publish, apply_gateway, with_target
+from .enrollment_pending import Pending, lease
+from .key_store import HostPin, KeyStore, KeyStoreError, host_token
 from .models import HubConfig, Target
 from .preflight import preflight_target
 from .transport import validate_known_hosts_file
@@ -57,7 +67,7 @@ def _trust(config: HubConfig, target: Target, pin: HostPin) -> str:
 def _approved(config: HubConfig, host: str, port: int) -> list[Target]:
     host_token(host, port)
     matches = [target for target in config.targets.values()
-               if (target.host, target.port) == (host, port)]
+               if (target.host.casefold(), target.port) == (host.casefold(), port)]
     if not matches:
         raise TrustError("endpoint not approved")
     return matches
@@ -125,32 +135,226 @@ def verify(config: HubConfig, target: Target, store: KeyStore) -> bool:
     return preflight_target(target, config).status == "connected"
 
 
+@dataclass(frozen=True, repr=False)
+class Bootstrap:
+    get_password: Callable[[], str] | None = None
+    key_id: str | None = None
+
+    def __post_init__(self):
+        if ((self.get_password is None) == (self.key_id is None) or
+                (self.get_password is not None and not callable(self.get_password)) or
+                (self.key_id is not None and not re.fullmatch(r"b-[a-f0-9]{64}", self.key_id))):
+            raise ValueError("select one bootstrap credential")
+
+
+@dataclass(frozen=True)
+class Progress:
+    target: str
+    stage: str = "trust"
+    key_id: str | None = None
+    key_fingerprint: str | None = None
+    installation: str = "not_attempted"
+    verified: bool = False
+    saved: bool = False
+    enabled: bool | None = None
+    gateway: str | None = None
+    revision: str | None = None
+
+
+@dataclass(frozen=True)
+class Result(Progress):
+    job_id: str | None = None
+    state: str = "succeeded"
+    error: str | None = None
+
+
+async def _confirm(config, target, fingerprint):
+    probes = Probes()
+    probe = await probes.probe(config, target.host, target.port, actor="cli")
+    return probes.confirm(config, probe.probe_id, actor="cli", host=target.host,
+                          port=target.port, expected_fingerprint=fingerprint)
+
+
+async def _install(target, spec, pin, previous, bootstrap, store, journal, advance):
+    advance("bootstrap")
+    try:
+        key = store.bootstrap_key(bootstrap.key_id) if bootstrap.key_id else None
+    except OSError:
+        raise KeyStoreError("bootstrap unavailable") from None
+    client = enrollment_remote.OneShotClient(bootstrap.get_password, key)
+    async with asyncio.timeout(target.connect_timeout + 15):
+        async with enrollment_remote.connect(target, pin, client) as connection:
+            if not client.offered:
+                raise TrustError("server did not require authentication")
+            advance("key")
+            identity = store.create_identity(target, pin)
+            public = store.public_key(identity)
+            item = Pending.start(target, spec.target_kind, identity, pin, previous)
+            journal.write(item)  # Durable before the remote account can change.
+            advance("install", key_id=item.key_id, key_fingerprint=item.fingerprint,
+                    installation="unknown")
+            outcome = await enrollment_remote.install(connection, public)
+            journal.write(replace(item, installation=outcome))
+            advance("install", installation=outcome)
+    return identity
+
+
+def enroll(spec: EnrollmentSpec, *, config_path: Path, expected_revision: str | None,
+           bootstrap: Bootstrap | None, report: Callable[[Progress], None] = lambda _: None,
+           pin: HostPin | None = None, store: KeyStore | None = None) -> Result:
+    """Synchronous local worker. A trusted caller can pass a consumed Probes.confirm pin."""
+    store = store or KeyStore()
+    progress = Progress(spec.name)
+
+    def advance(stage, **changes):
+        nonlocal progress
+        progress = replace(progress, stage=stage, **changes)
+        report(progress)
+
+    def failed(error):
+        return Result(**vars(progress), state="failed", error=error)
+
+    try:
+        snapshot = config_store.read(config_path)
+        config = snapshot.config
+        if spec.mode == "verify":
+            if bootstrap or pin or spec != EnrollmentSpec("verify", spec.name):
+                return failed("invalid_input")
+            old = config.targets.get(spec.name)
+            if old is None:
+                return failed("unknown_target")
+            advance("verify", enabled=old.enabled)
+            if not verify(config, old, store):
+                return failed("verify_failed")
+            return Result(**vars(replace(progress, verified=True)))
+        if (spec.mode == "resume") != (bootstrap is None):
+            return failed("invalid_input")
+        if expected_revision != snapshot.revision:
+            return failed("config_conflict")
+        try:
+            target = spec.candidate(config)
+        except (ValueError, TypeError):
+            return failed("invalid_input")
+        old = config.targets.get(target.name)
+        with lease(store, target) as journal:
+            item = journal.find()
+            # Recovery after a crash between TOML replacement and journal cleanup.
+            published = (item is not None and old is not None and
+                         old.identity_file == store.root / "identities" / item.key_id)
+            if not published:
+                config_store.check_write(config_path, expected_revision)
+                spec.check(config)
+            if item is None and spec.mode == "resume":
+                return failed("config_conflict")
+            if item and not item.matches(target, spec.target_kind, spec.expected_fingerprint,
+                                         old, published):
+                return failed("config_conflict")
+            advance("trust")
+            # Keep the old target and its local trust file in the comparison.
+            approved = replace(config, targets={**config.targets, "<enrollment>": target})
+            if pin is None:
+                try:
+                    pin = asyncio.run(_confirm(approved, target, spec.expected_fingerprint))
+                except TimeoutError:
+                    return failed("timeout")
+                except (OSError, asyncssh.Error):
+                    return failed("unreachable")
+            if ((pin.host, pin.port, pin.fingerprint) !=
+                    (target.host, target.port, spec.expected_fingerprint) or
+                    _status(approved, pin) == "mismatch"):
+                return failed("trust_mismatch")
+            if item:
+                advance("key", key_id=item.key_id, key_fingerprint=item.fingerprint,
+                        installation=item.installation)
+                identity = store.verify_identity(target, pin, item.key_id)
+                if identity.key.fingerprint != item.fingerprint or item.host_fingerprint != pin.fingerprint:
+                    return failed("key_invalid")
+            else:
+                identity = asyncio.run(_install(target, spec, pin, old, bootstrap, store,
+                                                journal, advance))
+            bootstrap = None
+            candidate = replace(target, identity_file=identity.identity_file,
+                                known_hosts_file=identity.known_hosts_file)
+            advance("verify")
+            if not verify(with_target(config, candidate), candidate, store):
+                return failed("verify_failed")
+            advance("save", verified=True)
+            if _status(approved, pin) == "mismatch":
+                return failed("trust_mismatch")
+            if published:
+                if replace(old, enabled=True) != candidate or config_store.read(config_path) != snapshot:
+                    return failed("config_conflict")
+            else:
+                change = Publish(spec, identity, pin, store)
+                snapshot = config_store.commit(config_path, expected_revision, change).snapshot
+            advance("save", saved=True, enabled=snapshot.config.targets[target.name].enabled,
+                    revision=snapshot.revision, gateway=apply_gateway(snapshot))
+            journal.clear()
+            return Result(**vars(progress))
+    except (StaleRevision, Conflict):
+        return failed("config_conflict")
+    except (TrustError, asyncssh.HostKeyNotVerifiable):
+        return failed("trust_mismatch")
+    except TimeoutError:
+        return failed("timeout")
+    except KeyStoreError:
+        return failed("key_invalid")
+    except (ValueError, OSError, EOFError, asyncssh.Error, BackendError, getpass.GetPassWarning):
+        return failed({"trust": "store_failed", "bootstrap": "auth_failed", "key": "store_failed",
+                       "install": "install_failed", "verify": "key_invalid",
+                       "save": "store_failed"}[progress.stage])
+
+
+def _password():
+    # Never let getpass fall back to an echoed stdin pipe.
+    with open("/dev/tty", "rb"), warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        password = getpass.getpass("Temporary SSH password: ")
+    if not password:
+        raise ValueError("missing password")
+    return password
+
+
 def run_cli(config: HubConfig, args) -> int:
     store = KeyStore()
     try:
         if args.operation == "keys":
             print(json.dumps([asdict(view) for view in store.list_keys()]))
             return 0
-        target = config.targets[args.name]
         if args.operation == "probe":
-            result = asyncio.run(Probes().probe(config, target.host, target.port, actor="cli"))
-            print(json.dumps(asdict(result)))
-            return 3 if result.trust == "mismatch" else 0
-        verified = verify(config, target, store)
-        print(json.dumps(dict(job_id=None, state="succeeded" if verified else "failed",
-                              stage="verify", target=target.name, key_id=None, key_fingerprint=None,
-                              installation="not_attempted", verified=verified, saved=False,
-                              enabled=target.enabled, gateway=None, revision=None,
-                              error=None if verified else "verify_failed")))
-        return 0 if verified else 4
+            target = config.targets[args.name]
+            probe = asyncio.run(Probes().probe(config, target.host, target.port, actor="cli"))
+            print(json.dumps(asdict(probe)))
+            return 3 if probe.trust == "mismatch" else 0
+        spec = EnrollmentSpec(args.mode, args.name, args.target_kind, args.host, args.user,
+                              22 if args.port is None else args.port,
+                              8 if args.connect_timeout is None else args.connect_timeout,
+                              args.expected_fingerprint, args.confirm_repair)
+        if args.mode == "verify" and (args.port is not None or args.connect_timeout is not None):
+            raise ValueError("unexpected verify options")
+        bootstrap = None
+        if args.password or args.key_id is not None:
+            bootstrap = Bootstrap(_password if args.password else None, args.key_id)
+        revision = config_store.read(args.config).revision if args.mode != "verify" else None
+        result = enroll(spec, config_path=args.config, expected_revision=revision,
+                        bootstrap=bootstrap, store=store)
+        print(json.dumps(asdict(result)))
+        if result.error is None:
+            return 0
+        if result.error == "timeout" or result.installation == "unknown":
+            return 6
+        return {"invalid_input": 2, "unknown_target": 2, "trust_mismatch": 3, "key_invalid": 3,
+                "config_conflict": 5, "store_failed": 5}.get(result.error, 4)
     except TimeoutError:
         error, code = "timeout", 6
     except KeyError:
         error, code = "unknown_target", 2
     except TrustError:
         error, code = "trust_mismatch", 3
-    except ValueError:
+    except KeyStoreError:
         error, code = "key_invalid", 3
+    except (ValueError, Conflict):
+        error, code = "invalid_input", 2
     except (OSError, asyncssh.Error):
         error, code = ("unreachable", 4) if args.operation == "probe" else ("key_invalid", 3)
     print(json.dumps({"error": error}))

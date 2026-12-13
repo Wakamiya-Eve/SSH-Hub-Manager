@@ -1,5 +1,7 @@
 """Whitelisted SH17 edits. SSH preflight precedes the locked compare-and-swap."""
 
+from __future__ import annotations
+
 import errno
 import ipaddress
 import re
@@ -8,6 +10,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import tomlkit
 
@@ -20,7 +23,9 @@ from ..gateway.session_identity import (
 )
 from ..models import HubConfig, Session
 from ..preflight import preflight_target
-from .schemas import ProfileFields, ProfilePut, SessionPatch, TargetPatch, TemplateCreate
+
+if TYPE_CHECKING:
+    from .schemas import ProfileFields, ProfilePut, SessionPatch, TargetPatch, TemplateCreate
 
 
 def _port_free(config: HubConfig, port: int) -> None:
@@ -122,6 +127,8 @@ class Edit:
     backend: SessionBackend
 
     def apply(self, document, config: HubConfig) -> Mutation:
+        from .schemas import ProfilePut, SessionPatch, TemplateCreate
+
         body = self.body
         if isinstance(body, TemplateCreate):
             return self._create(document, config, body)
@@ -267,6 +274,8 @@ class Edit:
 
 
 def save(path: Path, expected: str, edit: Edit) -> CommitResult:
+    from .schemas import TargetPatch
+
     if isinstance(edit.body, TargetPatch) and edit.body.enabled:
         # Validate as enabled before passing even a single field to OpenSSH.
         data = path.read_bytes()

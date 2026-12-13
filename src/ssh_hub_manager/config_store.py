@@ -121,6 +121,17 @@ def _sync_directory(directory: Path) -> None:
         os.close(fd)
 
 
+def check_write(path: Path, expected: str) -> None:
+    """Reject an unsafe publication destination before an external side effect."""
+    path = path.expanduser().absolute()
+    with config_lock(path, exclusive=True):
+        if sha256(_original(path)).hexdigest() != expected:
+            raise StaleRevision
+        backup = path.with_name(path.name + ".bak")
+        if os.path.lexists(backup):
+            _private(backup.lstat())
+
+
 def commit(path: Path, expected: str, change: Change) -> CommitResult:
     """Apply a typed edit under a cross-process lease. No network I/O inside the lock."""
     import tomlkit

@@ -234,6 +234,16 @@ class KeyStore:
             return Identity(view, self.root / "identities" / key_id,
                             self.root / "known_hosts" / key_id)
 
+    def public_key(self, identity: Identity) -> bytes:
+        key_id = identity.key.key_id
+        if not re.fullmatch("[0-9a-f]{32}", key_id):
+            raise KeyStoreError("invalid project identity")
+        with _directory(self.root / "identities") as ids:
+            key = _private(_read(ids, key_id))
+            if _view(key_id, key) != identity.key:
+                raise KeyStoreError("identity changed")
+            return _public(key)
+
     def verify_saved(self, target: Target) -> Identity:
         """Reject cross-target reuse or tampered managed files before preflight."""
         path = target.identity_file

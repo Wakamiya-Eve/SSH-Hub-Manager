@@ -57,12 +57,13 @@
 ## 共用模块与提交边界
 
 ```python
-# 02 拟提供给 Dashboard 与 CLI 的共用入口
-def enroll(spec: EnrollmentSpec, *, expected_revision: str | None,
-           bootstrap: Bootstrap | None, report: Callable[[Progress], None]) -> Result: ...
+# enrollment.py · SH18-02 同步工作函数，供 CLI 与后续 Dashboard 工作线程调用
+def enroll(spec: EnrollmentSpec, *, config_path: Path, expected_revision: str | None,
+           bootstrap: Bootstrap | None, report: Callable[[Progress], None] = ...,
+           pin: HostPin | None = None, store: KeyStore | None = None) -> Result: ...
 ```
 
-KeyView、Probe、Result 对应上述 JSON。spec 含已核实主机公钥和非敏感字段。Bootstrap 只在内存传递密码读取函数或本地密钥标识。Progress 只报告阶段和已知副作用。CLI 入口为 `ssh-hub credential-enroll keys|probe|run`，run 使用同名模式和目标字段，密码只从控制终端无回显读取。stdout 单份 JSON，成功退出 0，输入、信任、认证安装、保存和结果不明依次退出 2～6。
+KeyView、Probe、Result 对应上述 JSON。spec 只含非敏感参数与可信指纹，已确认的 HostPin 单独传入。Bootstrap 只在内存传递密码读取函数或本地密钥标识。Progress 只报告阶段和已知副作用。CLI 入口为 `ssh-hub credential-enroll keys|probe|run`，run 使用同名模式和目标字段，密码只从控制终端无回显读取。stdout 单份 JSON，成功退出 0，输入、信任、认证安装、保存和结果不明依次退出 2～6。
 
 1. **授权与安装**　网络操作在配置锁外。先检查待办，有待办优先复验。首次临时登录成功后才独占生成项目密钥。固定操作目标账户的 authorized_keys，核实目录、文件、属主及权限，拒绝链接。按公钥内容去重，保留其他授权、注释及限制，拒绝为受限密钥追加无限制副本。
 2. **独立验证**　断开安装连接，使用严格主机校验、仅项目私钥、禁用 Agent 和密码回退的新连接。构造启用态 hub_local 候选 Target，指定 identity_file 和 known_hosts_file。调用 preflight_target，仅 status 等于 connected 通过，skipped 不算。安装结果未知不得自动重复授权。
@@ -95,3 +96,17 @@ def verify(config: HubConfig, target: Target, store: KeyStore) -> bool: ...
 ```
 
 仅进程内传递 SSHKey、HostPin 和 Identity。HostPin 固定地址、端口和服务器公钥。Probes 在同一实例内按操作者和端点核对 300 秒单次凭据，确认时再检查本地信任记录。Identity 含 KeyView 和私钥、known_hosts 路径。identities 下按随机 ID 独占创建私钥、.pub 与 .json 绑定记录，按 ID 保存对应主机公钥。文件冲突不覆盖，失败只清理本次新文件。pending 本阶段只建目录。
+
+## SH18-02 实际接入契约
+
+`ssh-hub credential-enroll run` 的 `--mode verify --name NAME` 沿用 01。下列三种模式均需 `--name`、`--target-kind new|existing`、`--host`、`--user`、`--expected-fingerprint`（独立核实的 SHA256 指纹）。`--port` 默认 22，`--connect-timeout` 默认 8 秒。CLI 采用本次管理员指定的端点，在进程内重新探测、确认并固定公钥，核对全局及同端点已有信任文件，文件须可读。
+
+| --mode | 额外输入 | 语义 |
+|---|---|---|
+| initialize | `--password` 无参数开关或 `--key-id` 加 keys 返回的 ID | 新建或补全停用占位项。密码仅在控制终端读取。 |
+| repair | 同上且 `--confirm-repair` | 仅 existing。旧认证保留到验证并发布成功，不自动撤销旧公钥。 |
+| resume | 禁止传临时凭据和修复开关 | 使用原 target_kind、账户和指纹，复验待办。重复初始化遇到匹配待办也只复验。 |
+
+- `EnrollmentSpec` 字段同命令行，连字符改下划线。Bootstrap 二选一传 `get_password` 或 `key_id`。网页调用方须传已确认的 pin 和 If-Match 版本。CLI 自取当前版本，配置锁只用于写入前检查及最终提交。进度和终态字段见上文，CLI 的 job_id 为 null。另有输入错误 invalid_input、unknown_target 及探测失败 unreachable。
+- `enrollment_remote.install(connection, public: bytes) -> str` 仅将单行 Ed25519 公钥送入固定程序的 stdin，接受 added 或 unchanged。发出前先原子写入 unknown。异常或超时保留待办，禁止自动重发。独立预检仅接受 connected。
+- `pending/` 按别名摘要保存账户、target_kind、旧目标摘要、项目 ID、双方指纹和安装结果。提交后通知统一 Gateway 并清理待办。若中断时 TOML 已引用该项目身份，续办重新验证并核对配置，跳过二次写入。以 saved 和 gateway 分别判断发布与监听。

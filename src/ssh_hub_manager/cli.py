@@ -37,6 +37,13 @@ def _default_config() -> Path:
     return Path("~/.config/ssh-hub-manager/config.toml").expanduser()
 
 
+class _EnrollmentParser(argparse.ArgumentParser):
+    def error(self, message):
+        # Argparse errors can echo a mistakenly supplied password or key path.
+        print('{"error":"invalid_input"}')
+        self.exit(2)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ssh-hub", description="SSH Hub Manager administration CLI")
     parser.add_argument("--version", action="version", version=f"ssh-hub {__version__}")
@@ -45,14 +52,24 @@ def _parser() -> argparse.ArgumentParser:
     subparsers.add_parser("config-check", help="parse and validate the TOML configuration")
     subparsers.add_parser("env-check", help="check Linux, Python, OpenSSH and persistence backend")
     subparsers.add_parser("targets", help="list configured target aliases")
-    enrollment = subparsers.add_parser("credential-enroll", help="inspect local credentials and SSH trust")
-    operations = enrollment.add_subparsers(dest="operation", required=True)
+    enrollment = subparsers.add_parser("credential-enroll", help="inspect or enroll a target account")
+    operations = enrollment.add_subparsers(dest="operation", required=True, parser_class=_EnrollmentParser)
     operations.add_parser("keys", help="list approved bootstrap key IDs and fingerprints")
     probe = operations.add_parser("probe", help="read the host key of a configured endpoint")
     probe.add_argument("--name", required=True)
-    verify = operations.add_parser("run", help="test a saved Hub-local identity")
-    verify.add_argument("--name", required=True)
-    verify.add_argument("--mode", choices=["verify"], required=True)
+    run = operations.add_parser("run", help="verify or enroll a Hub-local identity", allow_abbrev=False)
+    run.add_argument("--name", required=True)
+    run.add_argument("--mode", choices=["verify", "initialize", "resume", "repair"], required=True)
+    run.add_argument("--target-kind", choices=["new", "existing"])
+    run.add_argument("--host")
+    run.add_argument("--user")
+    run.add_argument("--port", type=int)
+    run.add_argument("--connect-timeout", type=int)
+    run.add_argument("--expected-fingerprint", help="independently trusted SHA256 host fingerprint")
+    run.add_argument("--confirm-repair", action="store_true")
+    auth = run.add_mutually_exclusive_group()
+    auth.add_argument("--password", action="store_true", help="prompt on the controlling terminal")
+    auth.add_argument("--key-id", help="local bootstrap ID from credential-enroll keys")
     preflight = subparsers.add_parser("preflight", help="test non-interactive SSH access to targets")
     preflight.add_argument("--target", help="test only one configured target alias")
     preflight.add_argument("--timeout", type=int, help="override per-target SSH connect timeout (1-120s)")
@@ -103,7 +120,13 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args, extra = parser.parse_known_args(argv)
+    if extra:
+        if args.command == "credential-enroll":
+            print('{"error":"invalid_input"}')
+            return 2
+        parser.error("unrecognized arguments: " + " ".join(extra))
     if args.command == "dashboard-serve":
         try:
             from .dashboard.app import serve
