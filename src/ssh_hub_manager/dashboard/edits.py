@@ -14,6 +14,7 @@ import tomlkit
 from ..backends import BackendError, SessionBackend
 from ..config import ConfigError, parse_config
 from ..config_store import Action, CommitResult, Conflict, Mutation, StaleRevision, commit
+from ..gateway.manager import unified_running
 from ..gateway.session_identity import (
     SessionIdentityError, describe_runtime_name, validate_runtime_namespaces,
 )
@@ -53,7 +54,8 @@ def _allocate_port(config: HubConfig, requested: int | None) -> int:
 def _require_stopped(config: HubConfig, session: Session) -> None:
     if session.listen_port is None:
         return
-    _require_inactive_unit(session.name)
+    if not unified_running(config):
+        _require_inactive_unit(session.name)
     _port_free(config, session.listen_port)
 
 
@@ -183,7 +185,7 @@ class Edit:
         if self.name in live or new_name in live:
             raise Conflict("live_runtime")
         _require_stopped(config, session)
-        if new_name and session.listen_port is not None:
+        if new_name and session.listen_port is not None and not unified_running(config):
             _require_inactive_unit(new_name)
         # Move the original TOML table intact. History always retains the old identity.
         if "retired_sessions" not in doc:

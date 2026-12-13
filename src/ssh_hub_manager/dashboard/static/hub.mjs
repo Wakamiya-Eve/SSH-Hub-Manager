@@ -16,7 +16,7 @@ export function createApi(token, signal, send = fetch) {
           live_runtime: '仍有存活终端，请先关闭相关实例',
           disable_first: '请先停用相关模板或主机', in_use: '仍有模板引用，请先解除引用',
           separate_activation: '请分开保存启停和端口修改',
-          port_busy: '端口已被占用或分配', gateway_running: '请由管理员先停止相关 Gateway 服务',
+          port_busy: '端口已被占用或分配', gateway_running: '请先停用模板并确认该端口已释放',
           profile_exists: '初始化配置名称已存在', profile_users_changed: '引用模板已变化，请重新核对',
           preflight_failed: '公钥登录预检未通过，主机保持停用',
           agent_endpoint: '转发 Agent 的主机不支持在此修改地址',
@@ -27,11 +27,18 @@ export function createApi(token, signal, send = fetch) {
       throw Object.assign(new Error(messages[response.status] || '请求失败（HTTP ' + response.status + '）'),
                           { status: response.status })
     }
-    if (versioned) return { data: await response.json(), etag: response.headers.get('ETag') }
+    if (versioned) {
+      const result = { data: await response.json(), etag: response.headers.get('ETag') }
+      if (options.method) result.applied = response.headers.get('X-Gateway-Apply')
+      return result
+    }
     return response.json()
   }
   return {
     sessions: () => request('sessions'),
+    applyGateway: etag => request('configurations/gateway/apply', {
+      method: 'POST', headers: { 'If-Match': etag },
+    }, true),
     gateway: () => request('configurations/gateway', {}, true),
     configurations: () => request('configurations/sessions', {}, true),
     configuration: name => request('configurations/sessions/' + encodeURIComponent(name), {}, true),

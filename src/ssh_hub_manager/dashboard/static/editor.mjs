@@ -54,7 +54,7 @@ function templateForm(form, { targets }, profiles) {
   port.min = 1024
   port.max = 65535
   port.placeholder = '留空从 2201 起自动分配'
-  form.append(node('small', '复用主机的凭据。停用主机下的模板不能创建连接。保存不会启动终端或监听，端口需在部署时复核。'))
+  form.append(node('small', '复用主机的凭据。停用主机下的模板不能创建连接。保存不创建终端。主机和模板均启用时会请求 Gateway 开始监听。'))
   return () => ['sessions', name.value, {
     name: name.value, target: target.value, init_profile: profile.value || null,
     enabled: enabled.checked, logging: logging.checked, listen_port: port.value ? Number(port.value) : null,
@@ -66,7 +66,7 @@ function sessionForm(form, { session, target }, profiles) {
   name.disabled = session.enabled && target.enabled
   form.append(node('small', name.disabled ? '先停用模板并保存，再重新打开编辑器即可改名或修改端口。'
     : '使用 1 至 64 个英文字母、数字、下划线或连字符。首字符不能是连字符。'))
-  const confirm = field(form, '确认单独改名，旧名将永久保留给历史日志，原服务名随之失效', false, 'checkbox')
+  const confirm = field(form, '确认单独改名，旧名将永久保留给历史日志', false, 'checkbox')
   function onNameChange() {
     confirm.parentElement.hidden = confirm.disabled = name.value === session.name
     confirm.required = !confirm.disabled
@@ -84,9 +84,8 @@ function sessionForm(form, { session, target }, profiles) {
   port.max = 65535
   port.required = session.listen_port != null
   port.disabled = session.enabled && target.enabled
-  form.append(node('small', '改名或换端口前，请关闭全部关联终端并停止原 Gateway 服务。改名、端口和启用请分开保存。'))
-  if (session.listen_port != null) form.append(node('code', 'ssh-hub-channel-gateway-dtach@' + session.name + '.service'))
-  form.append(node('small', '保存不重启 Gateway。重新启用后由管理员启动服务并核对所有监听地址。'))
+  form.append(node('small', '改名或换端口前，请先停用、关闭全部关联终端并确认原监听已释放。改名、端口和启用请分开保存。'))
+  form.append(node('small', '保存不重启服务，统一 Gateway 会按需调整监听。停用时如有存活终端，监听保留至最后一个终端关闭。'))
   return () => {
     const body = {}
     if (enabled.checked !== session.enabled) body.enabled = enabled.checked

@@ -214,17 +214,20 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
     def profile(name: str, view: ConfigurationView = Depends(private_snapshot)):
         return view.profile(name)
 
+    def requested_version(request):
+        versions = request.headers.getlist("if-match")
+        if not versions:
+            raise HTTPException(status_code=428, detail="version_required")
+        if len(versions) != 1 or not re.fullmatch(r'"[a-f0-9]{64}"', versions[0]):
+            raise HTTPException(status_code=412, detail="stale_revision")
+        return versions[0][1:-1]
+
     def change(request: Request, response: Response, name, body):
         if request.scope["scheme"] != "https":
             return _error(403, "HTTPS required")
-        versions = request.headers.getlist("if-match")
-        if not versions:
-            return _error(428, "version_required")
-        if len(versions) != 1 or not re.fullmatch(r'"[a-f0-9]{64}"', versions[0]):
-            return _error(412, "stale_revision")
+        version = requested_version(request)
         try:
             snapshot = service.snapshot()
-            version = versions[0][1:-1]
             if version != snapshot.revision:
                 raise StaleRevision
             result = save(service.path or snapshot.config.source_path, version,
@@ -237,6 +240,15 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
             return _error(503, "configuration_unavailable")
         response.headers["ETag"] = f'"{result.snapshot.revision}"'
         response.status_code = 201 if result.mutation.created else 200
+        # The TOML commit has already succeeded. Do not turn a failed bind
+        # into an ambiguous write error or encourage replaying a creation.
+        try:
+            report = GatewayView.model_validate(manager.query(
+                result.snapshot.config, apply=result.snapshot.revision))
+            applied = "partial" if any(r.state == "failed" for r in report.listeners) else "applied"
+        except (OSError, ValueError, StaleRevision):
+            applied = "unconfirmed"
+        response.headers["X-Gateway-Apply"] = applied
         return dict(name=result.mutation.name, actions=result.mutation.actions)
 
     @app.post(config_root + "/sessions", response_model=EditResult, status_code=201)
@@ -246,6 +258,18 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
     async def empty_body(request: Request):
         if await request.body():
             raise HTTPException(status_code=422, detail="unexpected_body")
+
+    @app.post(config_root + "/gateway/apply", response_model=GatewayView, dependencies=[Depends(empty_body)])
+    def apply_gateway(request: Request, view: ConfigurationView = Depends(private_snapshot)):
+        version = requested_version(request)
+        if version != view.revision:
+            return _error(412, "stale_revision")
+        try:
+            return GatewayView.model_validate(manager.query(view.config, apply=version))
+        except StaleRevision:
+            return _error(412, "stale_revision")
+        except (OSError, ValueError):
+            return _error(503, "gateway_unavailable")
 
     @app.delete(config_root + "/sessions/{name}", response_model=EditResult, dependencies=[Depends(empty_body)])
     def delete_session(request: Request, response: Response, name: str):

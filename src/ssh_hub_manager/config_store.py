@@ -69,7 +69,7 @@ def _private(info: os.stat_result) -> None:
 
 
 @contextmanager
-def config_lock(path: Path, *, exclusive: bool = False):
+def config_lock(path: Path, *, exclusive: bool = False, nonblocking: bool = False):
     """The lock inode stays put across replacements. Always take it before runtime locks."""
     parent = path.parent
     info = parent.lstat()
@@ -84,7 +84,8 @@ def config_lock(path: Path, *, exclusive: bool = False):
     fd = os.open(path.with_name(path.name + ".lock"), flags, 0o600)
     try:
         _private(os.fstat(fd))
-        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        fcntl.flock(fd, mode | fcntl.LOCK_NB if nonblocking else mode)
         yield
     finally:
         os.close(fd)

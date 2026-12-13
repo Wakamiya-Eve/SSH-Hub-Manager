@@ -150,6 +150,9 @@ function gatewayLabel(report, etag, item) {
 function renderConfigurations({ data, etag, report }) {
   byId('config-error').textContent = ''
   byId('config-count').textContent = `共 ${data.length} 项 · ${clock()} 读取`
+  current.templateVersion = etag
+  current.waitForGateway = report?.data.listeners.some(row => ['failed', 'recovery'].includes(row.state))
+  byId('apply-gateway').hidden = !secure
   if (report) byId('config-count').textContent += ' · Gateway PID ' + report.data.pid
   else if (secure) byId('config-count').textContent += ' · 无法读取统一 Gateway'
   table('templates', data, item => {
@@ -199,11 +202,34 @@ function initialization(profile) {
   return nodes
 }
 
+function applyNotice(result) {
+  if (result.applied === 'applied') return element('p', '统一 Gateway 已应用配置。现有终端不受影响。')
+  const reason = result.applied === 'partial' ? '部分模板监听失败。' : '未确认统一 Gateway 已应用配置。'
+  return element('p', reason + '配置已写入，请到模板配置核对状态，必要时重新应用监听，无需重复保存。', 'warning')
+}
+
+async function retryGateway() {
+  const state = current
+  if (!state?.templateVersion || state.pending) return
+  state.pending = true
+  const control = byId('apply-gateway')
+  control.disabled = true
+  try {
+    const report = await state.api.applyGateway(state.templateVersion)
+    if (current !== state) return
+    notify(report.data.listeners.some(row => row.state === 'failed') ? '部分监听失败，请查看状态' : '已应用监听')
+    state.refreshConfigurations()
+  } catch (error) {
+    if (current === state) byId('config-error').textContent = error.status === 503
+      ? '无法确认统一 Gateway 状态，请检查 ssh-hub-gateway.service 后重试。' : errorMessage(error)
+  } finally {
+    state.pending = control.disabled = false
+  }
+}
+
 function confirmDelete(resource, label, name, etag) {
   const confirm = button('确认删除', () => submitAction(api => api.remove(resource, name, etag), result => {
-    const notes = result.data.actions.map(item =>
-      element('p', '请确认已禁用开机启动 · ssh-hub-channel-gateway-dtach@' + item.session + '.service · 端口 ' + item.listen_port))
-    showDetail('已删除' + label, element('code', name), ...notes)
+    showDetail('已删除' + label, element('code', name), applyNotice(result))
   }))
   const policy = resource === 'sessions'
     ? '请先停用模板或主机、关闭全部关联终端并停止监听。删除后模板名永久保留给归档。'
@@ -331,26 +357,13 @@ async function openEditor(kind, detail, etag) {
         : await state.api.edit(resource, key, etag, fields)
       if (state !== current) return
       refreshSettings()
-      const tasks = element('ol')
-      const verbs = { enable: '启用', disable: '停用', restart: '重启', verify: '核对监听' }
-      for (const item of result.data.actions) {
-        const unit = 'ssh-hub-channel-gateway-dtach@' + item.session + '.service'
-        tasks.append(element('li', verbs[item.action] + ' · ' + unit + ' · 端口 ' + item.listen_port))
-      }
       const savedName = resource === 'init-profiles' ? name : result.data.name
       const notes = []
       if (fields.rename_to) notes.push(element('p', name + ' → ' + savedName + '。历史日志保留旧名。'))
       if (kind === 'session' && (fields.rename_to || 'listen_port' in fields)) {
-        const port = fields.listen_port ?? detail.session.listen_port
-        if (port != null) {
-          notes.push(element('p', '面板未切换监听。启用主机和模板后，请由管理员启动服务并核对所有监听地址。'),
-            copyable('systemctl enable --now ssh-hub-channel-gateway-dtach@' + savedName + '.service', '启动命令'),
-            copyable('ss -ltnp "sport = :' + port + '"', '监听检查命令'))
-        }
+        notes.push(element('p', '启用主机和模板后，统一 Gateway 才会开放新入口。'))
       }
-      const message = tasks.childElementCount ? '管理员待办，面板未执行服务操作。' :
-        '已保存配置，现有终端不受影响。'
-      showDetail('配置已保存', ...notes, element('p', message), tasks,
+      showDetail('配置已保存', ...notes, applyNotice(result),
         button('重新查看详情', () => configurationDialog(savedName, result.etag, hostEdit)))
     } catch (error) {
       if (current !== state) return
@@ -429,6 +442,8 @@ function switchView(view) {
   for (const id of ['templates', 'host-rows', 'config-error', 'hosts-error', 'config-count', 'hosts-count']) {
     byId(id).replaceChildren()
   }
+  current.templateVersion = null
+  byId('apply-gateway').hidden = true
   if (view === 'dashboard') return refreshAll()
   byId('https-hint').hidden = byId('hosts-hint').hidden = secure
   byId('hosts-panel').hidden = byId('refresh-hosts').hidden = !secure
@@ -626,6 +641,8 @@ function login(token) {
     if (current === state && !byId('configurations').hidden) renderConfigurations(result)
   }, error => {
     if (current !== state || byId('configurations').hidden) return
+    state.templateVersion = null
+    byId('apply-gateway').hidden = true
     byId('templates').replaceChildren()
     byId('config-count').textContent = '读取失败'
     byId('config-error').textContent = errorMessage(error)
@@ -641,7 +658,10 @@ function login(token) {
   byId('logout').hidden = byId('views').hidden = false
   switchView('dashboard')
   state.timer = setInterval(() => {
-    if (current === state && !document.hidden && !byId('dashboard').hidden) state.refreshSessions(false)
+    if (current !== state || document.hidden) return
+    if (!byId('dashboard').hidden) state.refreshSessions(false)
+    if (!byId('configurations').hidden && !dialog.open && !state.pending && secure &&
+        state.waitForGateway) state.refreshConfigurations(false)
   }, 3000)
 }
 
@@ -684,6 +704,7 @@ byId('new-template').hidden = !secure
 byId('new-template').addEventListener('click', () => resourceDialog(true))
 byId('resources').hidden = !secure
 byId('resources').addEventListener('click', () => resourceDialog())
+byId('apply-gateway').addEventListener('click', retryGateway)
 byId('refresh-config').addEventListener('click', () => current.refreshConfigurations())
 byId('create').addEventListener('click', createDialog)
 byId('refresh').addEventListener('click', refreshAll)

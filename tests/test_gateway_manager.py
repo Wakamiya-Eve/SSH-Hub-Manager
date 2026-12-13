@@ -130,3 +130,88 @@ def test_foreign_peer_refused():
     peer.getsockopt.return_value = struct.pack("3i", 123, os.geteuid() + 1, 0)
     with pytest.raises(PermissionError):
         manager._check_peer(peer)
+
+
+def test_apply_lease_drain_retry_and_unchanged_transport(multi):
+    import pwd
+    instance, (first, second), host = multi
+    path = instance.path
+    initial = path.read_text()
+
+    async def apply(text):
+        path.write_text(text)
+        revision = manager.read(path).revision
+        result = await exchange(instance, "apply " + revision)
+        assert result["revision"] == revision
+        return result["listeners"]
+
+    async def check():
+        await instance.start()
+        original = instance.groups["test-default"]
+        previous = instance.revision
+        try:
+            async with asyncssh.connect(
+                "127.0.0.1", first, username=pwd.getpwuid(os.geteuid()).pw_name,
+                client_keys=[host], agent_path=None, config=None,
+                known_hosts=([host.convert_to_public()], [], []),
+            ) as conn:
+                disabled = initial + "enabled = false\n"
+                instance.backend.list_sessions.return_value = [SessionState("second", 0)]
+                assert (await apply(disabled))[1]["state"] == "recovery"
+                with pytest.raises(manager.StaleRevision):
+                    await exchange(instance, "apply " + previous)
+                instance.backend.list_sessions.return_value = []
+                assert (await apply(disabled))[1]["state"] == "stopped"
+                with socket.socket() as busy:
+                    busy.bind(("127.0.0.2", second))
+                    busy.listen()
+                    assert (await apply(initial))[1]["state"] == "failed"
+                assert (await apply(initial))[1]["state"] == "listening"
+                assert instance.groups["test-default"] is original
+                assert (await apply(initial.split("[sessions.second]")[0]))[0]["state"] == "listening"
+                assert set(instance.groups) == {"test-default"}
+                assert not conn.is_closed()
+                # Even stopping this listener must not kill an established transport.
+                await apply(initial.split("[sessions.second]")[0] + "enabled = false\n")
+                assert instance.groups == {}
+                assert not conn.is_closed()
+                with pytest.raises(ConnectionRefusedError):
+                    await asyncio.open_connection("127.0.0.1", first)
+                assert (await apply(initial))[0]["state"] == "listening"
+        finally:
+            await instance.close()
+
+    asyncio.run(asyncio.wait_for(check(), 15))
+
+
+def test_singleton_and_real_control_socket_when_available(multi, monkeypatch):
+    instance, _, _ = multi
+    try:
+        with socket.socket(socket.AF_UNIX):
+            pass
+    except PermissionError:
+        pytest.skip("environment prohibits named Unix sockets")
+    monkeypatch.setattr(manager, "create_backend", lambda *a, **kw: instance.backend)
+    config = manager.read(instance.path).config
+
+    async def check():
+        task = asyncio.create_task(manager.serve_all(config, instance.host_key))
+        try:
+            while not task.done():
+                try:
+                    result = await asyncio.to_thread(manager.query, config)
+                    break
+                except ConnectionRefusedError:
+                    await asyncio.sleep(.02)
+            else:
+                await task
+                pytest.fail("Gateway exited")
+            assert result["pid"] == os.getpid()
+            with pytest.raises(OSError):
+                await manager.serve_all(config, instance.host_key)
+            assert await asyncio.to_thread(manager.query, config, apply=result["revision"]) == result
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(asyncio.wait_for(check(), 10))

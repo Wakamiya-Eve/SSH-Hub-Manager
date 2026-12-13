@@ -562,3 +562,45 @@ def test_gateway_requires_https_and_never_guesses_from_configuration(site, monke
     assert result.status_code == 200 and "secret" not in result.text
     assert result.json()["listeners"][0]["state"] == "stopped"
     assert http.get(ROOT + "/sessions").json()[0]["can_create"]
+
+
+def test_gateway_apply_separate_from_persistence(site, monkeypatch):
+    http, path, _ = site
+    url = ROOT + "/gateway/apply"
+    query = Mock(side_effect=OSError("unreachable"))
+    monkeypatch.setattr(app.manager, "query", query)
+    result = write(http, SESSION, {"logging": False})
+    assert result.status_code == 200 and result.headers["x-gateway-apply"] == "unconfirmed"
+    assert not load_config(path).sessions["test-default"].logging
+    tag = result.headers["etag"]
+    assert query.call_args.kwargs["apply"] == tag.strip('"')
+    headers = {"If-Match": tag}
+    assert http.post(url).status_code == 428
+    assert http.post(url, headers={"If-Match": '"'+ '0'*64 + '"'}).status_code == 412
+    assert http.post(url, headers=headers, json={"command": "restart"}).status_code == 422
+    assert http.post("http://127.0.0.1:8780" + url, headers=headers).status_code == 403
+    query.assert_called_once()
+    assert http.post(url, headers=headers).status_code == 503
+    query.side_effect = app.StaleRevision
+    assert http.post(url, headers=headers).status_code == 412
+    query.side_effect = None
+    query.return_value = dict(pid=123, revision=tag.strip('"'), listeners=[
+        dict(name="test-default", port=2222, addresses=[], state="failed", error="bind_failed")])
+    assert http.post(url, headers=headers).json()["listeners"][0]["state"] == "failed"
+    assert write(http, SESSION, {"logging": False}).headers["x-gateway-apply"] == "partial"
+    query.return_value["listeners"][0].update(state="listening", error=None, addresses=["127.0.0.1"])
+    assert write(http, SESSION, {"logging": False}).headers["x-gateway-apply"] == "applied"
+
+
+def test_unified_rename_checks_actual_port_without_stopping_global_service(site, monkeypatch):
+    http, _, _ = site
+    monkeypatch.setattr(edits, "unified_running", lambda config: True)
+    legacy = Mock(side_effect=AssertionError("unexpected systemctl"))
+    monkeypatch.setattr(edits, "_require_inactive_unit", legacy)
+    assert write(http, SESSION, {"enabled": False}).status_code == 200
+    port = Mock(side_effect=edits.Conflict("port_busy"))
+    monkeypatch.setattr(edits, "_port_free", port)
+    assert write(http, SESSION, {"rename_to": "new-name"}).status_code == 409
+    port.side_effect = None
+    assert write(http, SESSION, {"rename_to": "new-name"}).status_code == 200
+    legacy.assert_not_called()

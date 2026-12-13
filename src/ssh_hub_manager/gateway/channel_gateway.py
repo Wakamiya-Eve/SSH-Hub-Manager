@@ -1178,13 +1178,10 @@ async def listener_group(config: HubConfig, name: str, host_key: Path):
 
         yield listeners
     finally:
+        # close() stops accepting synchronously. On Python 3.12+ wait_closed()
+        # may wait for existing clients and stall edits to unrelated templates.
         for listener in listeners:
             listener.close()
-        if listeners:
-            await asyncio.gather(
-                *(listener.wait_closed() for listener in listeners),
-                return_exceptions=True,
-            )
 
 
 async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:

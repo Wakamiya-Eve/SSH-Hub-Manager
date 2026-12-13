@@ -288,6 +288,8 @@ commands = ["echo hello\necho world", "echo 2"]
         detail = page.locator("#templates button")
         if scheme == "http":
             assert page.is_visible("#https-hint") and not detail.count()
+            assert not page.is_visible("#apply-gateway")
+            assert "/api/v1/configurations/gateway" not in calls
             assert not any("/configurations/sessions/" in p for p in calls)
         else:
             detail.first.click()
@@ -354,6 +356,9 @@ commands = ["first", "second"]
         page.fill("#token", token)
         page.click("#login button")
         page.click("#config-tab")
+        page.click("#apply-gateway")
+        page.wait_for_selector("#config-error:has-text('ssh-hub-gateway.service')")
+        assert "状态未知" in page.inner_text("#templates")
         page.locator("#templates button").first.click()
         page.get_by_text("编辑初始化", exact=True).click()
         page.get_by_label("新配置名称").fill("own")
@@ -426,7 +431,8 @@ commands = ["first", "second"]
         page.wait_for_selector("#title:has-text('配置已保存')")
         new = load_config(path).sessions["extra-lab"]
         assert new.target == "test" and new.init_profile == "own" and new.listen_port >= 2201
-        assert "ssh-hub-channel-gateway-dtach@extra-lab.service" in page.locator("#detail").inner_text()
+        assert "未确认统一 Gateway" in page.locator("#detail").inner_text()
+        assert "无需重复保存" in page.locator("#detail").inner_text()
         page.get_by_text("重新查看详情").click()
         page.wait_for_selector("#title:has-text('extra-lab')")
         backend.coordinator.ensure_session.assert_not_called()
@@ -440,8 +446,8 @@ commands = ["first", "second"]
         page.get_by_label("确认单独改名").check()
         page.get_by_text("保存修改").click()
         page.wait_for_selector("#content:has-text('extra-lab → extra-renamed')")
-        assert "systemctl enable --now ssh-hub-channel-gateway-dtach@extra-renamed.service" in page.inner_text("#content")
-        assert f"sport = :{new.listen_port}" in page.inner_text("#content")
+        assert "统一 Gateway 才会开放新入口" in page.inner_text("#content")
+        assert "systemctl" not in page.inner_text("#content")
         page.click("#dismiss")
         path.write_text(path.read_text() + """
 [targets.unused]
