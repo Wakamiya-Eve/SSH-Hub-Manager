@@ -45,6 +45,14 @@ def _parser() -> argparse.ArgumentParser:
     subparsers.add_parser("config-check", help="parse and validate the TOML configuration")
     subparsers.add_parser("env-check", help="check Linux, Python, OpenSSH and persistence backend")
     subparsers.add_parser("targets", help="list configured target aliases")
+    enrollment = subparsers.add_parser("credential-enroll", help="inspect local credentials and SSH trust")
+    operations = enrollment.add_subparsers(dest="operation", required=True)
+    operations.add_parser("keys", help="list approved bootstrap key IDs and fingerprints")
+    probe = operations.add_parser("probe", help="read the host key of a configured endpoint")
+    probe.add_argument("--name", required=True)
+    verify = operations.add_parser("run", help="test a saved Hub-local identity")
+    verify.add_argument("--name", required=True)
+    verify.add_argument("--mode", choices=["verify"], required=True)
     preflight = subparsers.add_parser("preflight", help="test non-interactive SSH access to targets")
     preflight.add_argument("--target", help="test only one configured target alias")
     preflight.add_argument("--timeout", type=int, help="override per-target SSH connect timeout (1-120s)")
@@ -128,8 +136,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
     except ConfigError as exc:
-        print(f"[FAIL] config: {exc}", file=sys.stderr)
+        if args.command == "credential-enroll":
+            print('{"error":"invalid_config"}')
+        else:
+            print(f"[FAIL] config: {exc}", file=sys.stderr)
         return 2
+
+    if args.command == "credential-enroll":
+        from .enrollment import run_cli
+        return run_cli(config, args)
 
     if args.command == "gateway-check":
         try:

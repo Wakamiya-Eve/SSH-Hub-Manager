@@ -1,6 +1,6 @@
 # SH18 · 纳管接口与模块契约
 
-[功能与验收](SH18_ENROLLMENT.md) · [SH17 配置和 Gateway](SH17_INTERFACES_AS_BUILT.md) · [旧契约](https://github.com/Wakamiya-Eve/SSH-Hub-Manager/blob/dc7950e531c91de8898d9fe387d0aba92201d18f/docs/SH18_INTERFACES.md)。以下为拟开发接口。取消把临时私钥直接保存为长期身份的 reuse 模式。
+[功能与验收](SH18_ENROLLMENT.md) · [SH17 配置和 Gateway](SH17_INTERFACES_AS_BUILT.md) · [旧契约](https://github.com/Wakamiya-Eve/SSH-Hub-Manager/blob/dc7950e531c91de8898d9fe387d0aba92201d18f/docs/SH18_INTERFACES.md)。下表 HTTPS 接口待 03 实现，已交付的本机接口见末节。取消把临时私钥直接保存为长期身份的 reuse 模式。
 
 ## 本地存储
 
@@ -57,9 +57,7 @@
 ## 共用模块与提交边界
 
 ```python
-# enrollment.py，Dashboard 与 CLI 直接调用
-def list_keys() -> tuple[KeyView, ...]: ...
-def probe(host: str, port: int) -> Probe: ...
+# 02 拟提供给 Dashboard 与 CLI 的共用入口
 def enroll(spec: EnrollmentSpec, *, expected_revision: str | None,
            bootstrap: Bootstrap | None, report: Callable[[Progress], None]) -> Result: ...
 ```
@@ -69,3 +67,31 @@ KeyView、Probe、Result 对应上述 JSON。spec 含已核实主机公钥和非
 1. **授权与安装**　网络操作在配置锁外。先检查待办，有待办优先复验。首次临时登录成功后才独占生成项目密钥。固定操作目标账户的 authorized_keys，核实目录、文件、属主及权限，拒绝链接。按公钥内容去重，保留其他授权、注释及限制，拒绝为受限密钥追加无限制副本。
 2. **独立验证**　断开安装连接，使用严格主机校验、仅项目私钥、禁用 Agent 和密码回退的新连接。构造启用态 hub_local 候选 Target，指定 identity_file 和 known_hosts_file。调用 preflight_target，仅 status 等于 connected 通过，skipped 不算。安装结果未知不得自动重复授权。
 3. **原子发布**　复用 SH17 commit 和期望版本。新增拒绝重名，原位补全只接受停用、无存活实例和已释放监听的目标，保留引用和停用状态。正常主机换钥必须显式修复。冲突保留待办，核对后再提交。保存后通知统一 Gateway，应用失败单独重试，不重复安装。撤销只处理已确认由本次新增的授权。
+
+## SH18-01 实际本机接口
+
+以 Hub 运行账号执行。CLI 只输出 JSON，keys 不创建缺失目录，probe 不登录，verify 不写配置。错误不包含密钥路径、原始 SSH 输出或异常文本。
+
+| ssh-hub credential-enroll 子命令 | 输入及输出 |
+|---|---|
+| keys | 无参数，返回 KeyView 数组。ID 由公钥摘要生成，按内容去重，隐藏文件名。同名替换后旧 ID 不可用。 |
+| probe --name NAME | 从 TOML 取目标地址与端口，返回 Probe。指纹不符退出 3。CLI 进程结束后探测 ID 失效，不能跨进程授权。 |
+| run --mode verify --name NAME | 已启用的本地密钥主机，返回 verify 终态，saved=false。仅 connected 成功，拒绝 Agent、临时密钥及标准 Gateway 身份。 |
+
+```python
+# key_store.py
+class KeyStore:
+    def list_keys(self) -> tuple[KeyView, ...]: ...
+    def bootstrap_key(self, key_id: str) -> asyncssh.SSHKey: ...
+    def create_identity(self, target: Target, pin: HostPin) -> Identity: ...
+    def verify_identity(self, target: Target, pin: HostPin, key_id: str) -> Identity: ...
+    def verify_saved(self, target: Target) -> Identity: ...
+# enrollment.py
+class Probes:
+    async def probe(self, config: HubConfig, host: str, port: int, *, actor: str) -> Probe: ...
+    def confirm(self, config: HubConfig, probe_id: str, *, actor: str, host: str,
+                port: int, expected_fingerprint: str) -> HostPin: ...
+def verify(config: HubConfig, target: Target, store: KeyStore) -> bool: ...
+```
+
+仅进程内传递 SSHKey、HostPin 和 Identity。HostPin 固定地址、端口和服务器公钥。Probes 在同一实例内按操作者和端点核对 300 秒单次凭据，确认时再检查本地信任记录。Identity 含 KeyView 和私钥、known_hosts 路径。identities 下按随机 ID 独占创建私钥、.pub 与 .json 绑定记录，按 ID 保存对应主机公钥。文件冲突不覆盖，失败只清理本次新文件。pending 本阶段只建目录。
