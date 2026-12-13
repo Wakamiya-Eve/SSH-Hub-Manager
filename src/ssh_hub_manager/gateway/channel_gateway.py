@@ -387,13 +387,13 @@ class GatewaySSHServer(asyncssh.SSHServer):
                        if self.config.session_backend.kind == "dtach" else self.config)
             old = self.config.sessions[self.session_name]
             session = resolve_session(current, self.session_name, allow_disabled=recover)
-            if (old.listen_port != session.listen_port or old.target != session.target or
+            if (old.listen_port != session.listen_port or
                     current.hub.listen_hosts != self.config.hub.listen_hosts or
                     current.hub.listen_host != self.config.hub.listen_host):
                 raise GatewayError("listener changed")
             old_target = self.config.targets[old.target]
             target = current.targets[session.target]
-            if (old_target.destination, old_target.port) != (target.destination, target.port):
+            if not old_target.same_connection_as(target):
                 raise GatewayError("target changed")
             return current
         except (KeyError, OSError, ValueError, RuntimeError) as exc:

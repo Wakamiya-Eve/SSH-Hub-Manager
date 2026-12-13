@@ -215,3 +215,31 @@ def test_singleton_and_real_control_socket_when_available(multi, monkeypatch):
             await asyncio.gather(task, return_exceptions=True)
 
     asyncio.run(asyncio.wait_for(check(), 10))
+
+
+def test_host_alias_change_keeps_listeners_and_existing_channel_policy(multi):
+    from ssh_hub_manager.gateway.channel_gateway import GatewaySSHServer
+    from ssh_hub_manager.gateway.shell import GatewayError
+
+    instance, _, _ = multi
+    server = GatewaySSHServer(instance.initial, "test-default", "hub", instance.path.parent / "xauth")
+
+    async def check():
+        try:
+            await instance.start()
+            listeners = {name: stack for name, (_, stack) in instance.groups.items()}
+            text = instance.path.read_text().replace("[targets.test]", "[targets.lab]").replace(
+                'target = "test"', 'target = "lab"')
+            instance.path.write_text(text)
+            await instance.apply()
+            assert len(listeners) == 2
+            assert listeners == {name: stack for name, (_, stack) in instance.groups.items()}
+            current = await server.channel_policy()
+            assert current.sessions["test-default"].target == "lab"
+            instance.path.write_text(text.replace('user = "tester"', 'user = "different"'))
+            with pytest.raises(GatewayError):
+                await server.channel_policy(recover=True)
+        finally:
+            await instance.close()
+
+    asyncio.run(check())

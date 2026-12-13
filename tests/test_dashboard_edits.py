@@ -604,3 +604,65 @@ def test_unified_rename_checks_actual_port_without_stopping_global_service(site,
     port.side_effect = None
     assert write(http, SESSION, {"rename_to": "new-name"}).status_code == 200
     legacy.assert_not_called()
+
+
+def test_rename_enabled_host_updates_all_template_references_only(site, monkeypatch):
+    http, path, backend = site
+    backend.list_sessions.return_value = [SessionState("test-default", 1)]
+    monkeypatch.setattr(edits, "preflight_target", Mock(side_effect=AssertionError))
+    path.write_text(path.read_text() + '''
+[targets.spare]
+enabled = false
+[sessions.spare]
+target = "spare"
+[retired_sessions]
+past = "test"
+''')
+    before = load_config(path)
+    old_bytes = path.read_bytes()
+    tag = http.get(TARGET).headers["etag"]
+    response = write(http, TARGET, {"rename_to": "lab-01"}, tag)
+    assert response.status_code == 200 and response.json()["name"] == "lab-01"
+    assert path.with_suffix(".toml.bak").read_bytes() == old_bytes
+    assert http.get(TARGET).status_code == 404
+    assert http.get(ROOT + "/targets/lab-01").json()["used_by"] == ["test-default", "other"]
+    assert http.get(SESSION).json()["target"]["name"] == "lab-01"
+    after = load_config(path)
+    assert after.targets["lab-01"] == replace(before.targets["test"], name="lab-01")
+    for name in ("other", "test-default"):
+        assert after.sessions[name] == replace(before.sessions[name], target="lab-01")
+    assert after.sessions["spare"] == before.sessions["spare"]
+    assert after.retired_sessions == before.retired_sessions
+    assert write(http, TARGET, {"rename_to": "unexpected"}, tag).status_code == 412
+    assert load_config(path) == after
+
+
+def test_rename_host_rejects_duplicate_invalid_and_mixed_changes(site):
+    http, path, _ = site
+    path.write_text(path.read_text() + '\n[targets.used]\nenabled = false\n')
+    before = path.read_bytes()
+    for name in ("test", "used"):
+        result = write(http, TARGET, {"rename_to": name})
+        assert result.status_code == 409 and result.json()["detail"] == "target_name_taken"
+    for name in ("", " bad", "../collision", "-bad", "x" * 65, None):
+        assert write(http, TARGET, {"rename_to": name}).status_code == 422
+    for extra in ({"enabled": False}, {"port": 2022}, {"identity_name": "stolen"}):
+        assert write(http, TARGET, {"rename_to": "fresh", **extra}).status_code == 422
+    assert path.read_bytes() == before
+
+
+def test_rename_unused_placeholder_and_agent(site):
+    http, path, _ = site
+    path.write_text(path.read_text() + '''
+[credentials.providers.client]
+type = "forwarded_agent"
+[targets.unused]
+enabled = false
+[targets.agent]
+enabled = false
+credential_provider = "client"
+''')
+    for name in ("unused", "agent"):
+        before = load_config(path).targets[name]
+        assert write(http, ROOT + "/targets/" + name, {"rename_to": name + "-new"}).status_code == 200
+        assert load_config(path).targets[name + "-new"] == replace(before, name=name + "-new")

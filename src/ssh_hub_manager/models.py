@@ -48,6 +48,15 @@ class Target:
     known_hosts_file: Path | None = None
     strict_host_key_checking: bool = True
     connect_timeout: int = 8
+    # The original name in a managed key's immutable enrollment record.
+    identity_name: str | None = None
+
+    def same_connection_as(self, other: "Target") -> bool:
+        """A rename alone must not replace a listener or invalidate an open transport."""
+        return (self.host, self.port, self.user, self.credential_provider,
+                self.identity_file, self.known_hosts_file, self.strict_host_key_checking) == (
+                    other.host, other.port, other.user, other.credential_provider,
+                    other.identity_file, other.known_hosts_file, other.strict_host_key_checking)
 
     @property
     def destination(self) -> str:

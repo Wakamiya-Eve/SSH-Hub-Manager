@@ -245,7 +245,7 @@ def parse_config(data: bytes, config_path: Path) -> HubConfig:
             target_raw,
             {
                 "host", "user", "port", "enabled", "credential_provider", "identity_file",
-                "known_hosts_file", "strict_host_key_checking", "connect_timeout",
+                "known_hosts_file", "strict_host_key_checking", "connect_timeout", "identity_name",
             },
             where,
         )
@@ -269,6 +269,15 @@ def parse_config(data: bytes, config_path: Path) -> HubConfig:
         target_strict = _boolean(target_raw, "strict_host_key_checking", where, strict_host_key_checking)
         if not target_strict:
             raise ConfigError(f"{where}.strict_host_key_checking must remain true")
+        identity_name = None
+        if "identity_name" in target_raw:
+            identity_name = _string(target_raw, "identity_name", where)
+            if (providers[provider_name].kind != "hub_local" or not identity_file or
+                    identity_file.parent.name != "identities" or
+                    not re.fullmatch(r"[0-9a-f]{32}", identity_file.name) or
+                    target_known_hosts != identity_file.parent.parent / "known_hosts" / identity_file.name or
+                    not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}", identity_name)):
+                raise ConfigError(f"{where}.identity_name requires a managed identity and valid binding")
         targets[name] = Target(
             name=name,
             host=host,
@@ -280,6 +289,7 @@ def parse_config(data: bytes, config_path: Path) -> HubConfig:
             known_hosts_file=target_known_hosts,
             strict_host_key_checking=target_strict,
             connect_timeout=_integer(target_raw, "connect_timeout", where, 8, 1, 120),
+            identity_name=identity_name,
         )
 
     profiles_raw = _table(raw.get("init_profiles"), "init_profiles")

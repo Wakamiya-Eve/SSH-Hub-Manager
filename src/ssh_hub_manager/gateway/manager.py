@@ -137,10 +137,7 @@ class Manager:
             target = previous.targets[old.target]
             current = config.sessions.get(name)
             if (name not in wanted or old.listen_port != current.listen_port or
-                    old.target != current.target or
-                    target.destination != config.targets[current.target].destination or
-                    target.port != config.targets[current.target].port or
-                    target.credential_provider != config.targets[current.target].credential_provider):
+                    not target.same_connection_as(config.targets[current.target])):
                 await stack.aclose()
                 del self.groups[name]
 

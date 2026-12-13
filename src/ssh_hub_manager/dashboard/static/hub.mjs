@@ -23,6 +23,9 @@ export function createApi(token, signal, send = fetch) {
         if (Object.hasOwn(messagesByReason, reason)) messages[response.status] = messagesByReason[reason]
       } else if (versioned && response.status === 409) {
         const reasons = {
+          identity_unavailable: '项目密钥或主机绑定无法核实，请先检查认证状态',
+          target_name_taken: '该主机别名已被使用，请换一个名称',
+          'enrollment busy': '主机正在接入，请完成后再改名',
           name_reserved: '模板名已使用、已退役或与保留的实例名称冲突',
           live_runtime: '仍有存活终端，请先关闭相关实例',
           disable_first: '请先停用相关模板或主机', in_use: '仍有模板引用，请先解除引用',

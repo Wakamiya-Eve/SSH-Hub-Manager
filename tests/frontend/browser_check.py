@@ -475,6 +475,19 @@ identity_file = "private-example"
         unused.wait_for(state="detached")
         assert "unused" not in load_config(path).targets
         page.click("#dismiss")
+        page.locator("#host-rows button").first.click()
+        page.get_by_text("编辑主机", exact=True).click()
+        alias = page.get_by_label("主机别名")
+        assert alias.is_enabled() and alias.input_value() == "test"
+        assert page.get_by_label("启用主机").is_checked()
+        alias.fill("renamed-host")
+        page.get_by_text("保存修改", exact=True).click()
+        page.wait_for_selector("#content:has-text('test → renamed-host')")
+        page.get_by_text("重新查看详情").click()
+        page.wait_for_selector("#title:has-text('renamed-host')")
+        assert all(row.target == "renamed-host" for row in load_config(path).sessions.values())
+        page.click("#dismiss")
+        page.wait_for_selector("#host-rows:has-text('renamed-host')")
         page.click("#logout")
         assert not page.locator("#host-rows tr").count()
         assert not errors

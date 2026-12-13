@@ -159,6 +159,7 @@ class SessionPatch(Patch):
 
 
 class TargetPatch(Patch):
+    rename_to: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
     enabled: bool | None = None
     host: str | None = None
     user: str | None = None
@@ -166,8 +167,8 @@ class TargetPatch(Patch):
 
     @model_validator(mode="after")
     def check_activation(self):
-        if self.enabled is not None and len(self.model_fields_set) != 1:
-            raise ValueError("enable and endpoint changes must be separate")
+        if (self.enabled is not None or self.rename_to is not None) and len(self.model_fields_set) != 1:
+            raise ValueError("enable, rename and endpoint changes must be separate")
         return self
 
 

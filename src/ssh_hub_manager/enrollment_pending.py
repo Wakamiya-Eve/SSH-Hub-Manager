@@ -117,11 +117,10 @@ class Journal:
 
 
 @contextmanager
-def lease(store: KeyStore, target: Target):
-    store.initialize()
-    with (_directory(store.root) as root, _directory(store.root / "pending") as directory,
-          ExitStack() as stack):
-        for key in (target.name, _account(target)):
+def enrollment_locks(store: KeyStore, *keys):
+    """Nonblocking leases shared by enrollment and host renaming."""
+    with _directory(store.root) as root, ExitStack() as stack:
+        for key in keys:
             name = ".enroll-" + _digest(key) + ".lock"
             fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                          0o600, dir_fd=root)
@@ -134,4 +133,12 @@ def lease(store: KeyStore, target: Target):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise Conflict("enrollment busy") from exc
+        yield
+
+
+@contextmanager
+def lease(store: KeyStore, target: Target):
+    store.initialize()
+    with (enrollment_locks(store, target.name, _account(target)),
+          _directory(store.root / "pending") as directory):
         yield Journal(directory, target)

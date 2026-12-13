@@ -17,7 +17,7 @@ import tomlkit
 from ..backends import BackendError, SessionBackend
 from ..config import ConfigError, parse_config
 from ..config_store import Action, CommitResult, Conflict, Mutation, StaleRevision, commit
-from ..enrollment_pending import pending_records
+from ..enrollment_pending import enrollment_locks, pending_records
 from ..gateway.manager import unified_running
 from ..gateway.session_identity import (
     SessionIdentityError, describe_runtime_name, validate_runtime_namespaces,
@@ -256,14 +256,37 @@ class Edit:
 
     def _target(self, doc, config, body: TargetPatch) -> Mutation:
         target = config.targets[self.name]
-        if self.name in pending_records(KeyStore()):
+        store = KeyStore()
+        pending = pending_records(store)
+        if self.name in pending or body.rename_to in pending:
             raise Conflict("pending_identity")
         sessions = [s for s in config.sessions.values() if s.target == self.name]
+        if body.rename_to:
+            new = body.rename_to
+            if new in config.targets:
+                raise Conflict("target_name_taken")
+            table = doc["targets"].pop(self.name)
+            if target.identity_file and target.identity_file.is_relative_to(store.root / "identities"):
+                # Keep the binding in the same atomic TOML transaction as the references.
+                # Backups and failed edits never need a compensating key-file write.
+                try:
+                    store.verify_saved(target)
+                except (OSError, ValueError):
+                    raise Conflict("identity_unavailable") from None
+                original = target.identity_name or self.name
+                if new == original:
+                    table.pop("identity_name", None)
+                else:
+                    table["identity_name"] = original
+            doc["targets"][new] = table
+            for session in sessions:
+                doc["sessions"][session.name]["target"] = new
+            return Mutation(new)
         actions = []
         if body.enabled is None:
             if target.enabled:
                 raise Conflict("disable_first")
-            if target.identity_file and target.identity_file.is_relative_to(KeyStore().root / "identities"):
+            if target.identity_file and target.identity_file.is_relative_to(store.root / "identities"):
                 raise Conflict("managed_identity")
             if config.credential_providers[target.credential_provider].kind != "hub_local":
                 raise Conflict("agent_endpoint")
@@ -284,6 +307,11 @@ class Edit:
 def save(path: Path, expected: str, edit: Edit) -> CommitResult:
     from .schemas import TargetPatch
 
+    if isinstance(edit.body, TargetPatch) and edit.body.rename_to:
+        store = KeyStore()
+        if store.root.exists() and edit.name != edit.body.rename_to:
+            with enrollment_locks(store, edit.name, edit.body.rename_to):
+                return commit(path, expected, edit)
     if isinstance(edit.body, TargetPatch) and edit.body.enabled:
         # Validate as enabled before passing even a single field to OpenSSH.
         data = path.read_bytes()

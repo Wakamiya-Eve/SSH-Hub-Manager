@@ -93,6 +93,8 @@ class Publish:
         targets = document["targets"]
         if new:
             targets[target.name] = tomlkit.table()
+        # A repaired key is bound to the current name, even after earlier renames.
+        targets[target.name].pop("identity_name", None)
         targets[target.name].update(dict(
             host=target.host, user=target.user, port=target.port, enabled=new,
             credential_provider=target.credential_provider, connect_timeout=target.connect_timeout,

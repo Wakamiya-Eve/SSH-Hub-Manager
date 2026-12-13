@@ -115,3 +115,9 @@ def verify(config: HubConfig, target: Target, store: KeyStore) -> bool: ...
 - `EnrollmentSpec` 字段同命令行，连字符改下划线。Bootstrap 二选一传 `get_password` 或 `key_id`。网页调用方须传已确认的 pin 和 If-Match 版本。CLI 自取当前版本，配置锁只用于写入前检查及最终提交。进度和终态字段见上文，CLI 的 job_id 为 null。另有输入错误 invalid_input、unknown_target 及探测失败 unreachable。
 - `enrollment_remote.install(connection, public: bytes) -> str` 仅将单行 Ed25519 公钥送入固定程序的 stdin，接受 added 或 unchanged。发出前先原子写入 unknown。异常或超时保留待办，禁止自动重发。独立预检仅接受 connected。
 - `pending/` 按别名摘要保存账户、target_kind、旧目标摘要、项目 ID、双方指纹和安装结果。提交后通知统一 Gateway 并清理待办。若中断时 TOML 已引用该项目身份，续办重新验证并核对配置，跳过二次写入。以 saved 和 gateway 分别判断发布与监听。
+
+## 主机别名变更
+
+`PATCH /api/v1/configurations/targets/{旧别名}` 沿用 SH17 的 HTTPS、Bearer 和 If-Match。正文仅允许 `{"rename_to":"lab-01"}`，成功返回 200、`{"name":"lab-01","actions":[]}`、新 ETag 和 X-Gateway-Apply。重名、接入冲突或待办占名返回 409，格式错误或混合修改返回 422。
+
+同一笔 TOML 提交移动 Target 表并更新全部当前模板的 target。已退役模板保留历史名称。项目密钥按首次接入名校验，改名后由内部字段 identity_name 保留该绑定，改回原名或修复换钥时移除。HTTP 不接受该字段。Gateway 根据地址、账户、端口、凭据及信任配置判断连接是否变化。

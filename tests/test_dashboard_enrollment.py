@@ -28,7 +28,7 @@ ENDPOINT = dict(host="127.0.0.1", port=22)
 
 
 def app_for(lab):
-    service = DashboardService(config_store.read(lab.path).config, Mock(), path=lab.path)
+    service = DashboardService(config_store.read(lab.path).config, lab.backend, path=lab.path)
     return create_app(service, TOKEN, enrollment_networks=[ipaddress.ip_network("127.0.0.1/32")])
 
 
@@ -144,6 +144,9 @@ def test_pending_new_target_survives_restart(lab):
             assert http.get(JOBS + "/" + failed["job_id"]).status_code == 404
             item = next(t for t in http.get(ROOT + "/targets").json() if t["name"] == "lab")
             assert item["state"] == "pending" and item["pending"]["connect_timeout"] == 5
+            busy = http.patch("/api/v1/configurations/targets/test", headers=etag(http),
+                              json={"rename_to": "lab"})
+            assert busy.status_code == 409 and busy.json()["detail"] == "pending_identity"
             assert "bootstrap" not in str(item) and "disposable-secret" not in str(item)
             data = approved(http, endpoint, spec.expected_fingerprint)
             resume = dict(**data, name="lab", user="owner", mode="resume", target_kind="new", connect_timeout=5)
@@ -294,3 +297,51 @@ def test_probe_timeout_no_private_diagnostics(lab, monkeypatch):
         assert response.status_code == 503 and response.json() == {"detail": "probe_unavailable"}
         call.assert_awaited_once()
         assert not lab.installs
+
+
+def test_managed_alias_rename_keeps_login_and_repair_rebinds(lab):
+    def scenario(spec):
+        endpoint = dict(host=spec.host, port=spec.port)
+        with client(app_for(lab)) as http:
+            data = approved(http, endpoint, spec.expected_fingerprint)
+            auth = dict(type="password", password="disposable-secret")
+            body = dict(**data, name="lab", user="owner", mode="initialize", target_kind="new", bootstrap=auth)
+            first = wait(http, http.post(JOBS, json=body, headers=etag(http)))
+            assert first["saved"]
+            files = {f: f.read_bytes() for f in (lab.store.root / "identities").iterdir()}
+            root = "/api/v1/configurations/targets/"
+            old = "lab"
+            for new in ("lab-a", "lab-b", "lab", "final"):
+                response = http.patch(root + old, headers=etag(http), json={"rename_to": new})
+                assert response.status_code == 200, response.text
+                target = config_store.read(lab.path).config.targets[new]
+                assert lab.store.verify_saved(target).key.key_id == first["key_id"]
+                assert target.identity_name == (None if new == "lab" else "lab")
+                assert http.get(ROOT + "/targets/" + new).json()["state"] == "ready"
+                old = new
+            assert wait(http, http.post(JOBS, json=dict(mode="verify", name=old)))["verified"]
+            assert lab.installs == lab.passwords == 1
+            assert {f: f.read_bytes() for f in files} == files
+            assert http.patch(root + old, headers=etag(http), json={"enabled": False}).status_code == 200
+            data = approved(http, endpoint, spec.expected_fingerprint)
+            repair = dict(**data, name=old, user="owner", mode="repair", target_kind="existing",
+                          confirm_repair=True, bootstrap=auth)
+            job = wait(http, http.post(JOBS, json=repair, headers=etag(http)))
+            assert job["saved"] and job["key_id"] != first["key_id"]
+            target = config_store.read(lab.path).config.targets[old]
+            assert target.identity_name is None and lab.store.verify_saved(target).key.key_id == job["key_id"]
+
+    run(lab, scenario)
+
+
+def test_rename_respects_busy_source_and_destination_aliases(lab):
+    from ssh_hub_manager.enrollment_pending import enrollment_locks
+
+    before = lab.path.read_bytes()
+    with client(app_for(lab)) as http:
+        for alias in ("test", "new"):
+            with enrollment_locks(lab.store, alias):
+                result = http.patch("/api/v1/configurations/targets/test", headers=etag(http),
+                                    json={"rename_to": "new"})
+                assert result.status_code == 409
+    assert lab.path.read_bytes() == before

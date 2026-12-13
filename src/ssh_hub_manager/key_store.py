@@ -133,7 +133,7 @@ def _create(directory, name, data, rollback):
 def _binding(target, pin, view):
     if (pin.host, pin.port) != (target.host, target.port):
         raise KeyStoreError("host binding changed")
-    return json.dumps(dict(name=target.name, host=target.host, port=target.port,
+    return json.dumps(dict(name=target.identity_name or target.name, host=target.host, port=target.port,
                            user=target.user, host_fingerprint=pin.fingerprint,
                            key_id=view.key_id, fingerprint=view.fingerprint),
                       sort_keys=True).encode()

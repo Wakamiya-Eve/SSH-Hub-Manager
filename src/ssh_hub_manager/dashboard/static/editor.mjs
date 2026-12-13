@@ -34,16 +34,16 @@ function choice(parent, label, options, selected) {
   return select
 }
 
-function templateName(form, value) {
-  const name = field(form, '模板名称', value)
+function aliasField(form, label, value, placeholder = '例如 lab-work') {
+  const name = field(form, label, value)
   name.required = true
   name.pattern = '[A-Za-z0-9_][A-Za-z0-9_\\-]{0,63}'
-  name.placeholder = '例如 lab-work'
+  name.placeholder = placeholder
   return name
 }
 
 function templateForm(form, { targets }, profiles) {
-  const name = templateName(form, '')
+  const name = aliasField(form, '模板名称', '')
   const target = choice(form, '已有主机', targets.map(t =>
     [t.name, t.name + ' · ' + t.user + '@' + t.host + (t.enabled ? '' : ' · 停用')]), targets[0].name)
   const profile = choice(form, '初始化配置', [['', '无 · 使用默认 Shell'],
@@ -62,7 +62,7 @@ function templateForm(form, { targets }, profiles) {
 }
 
 function sessionForm(form, { session, target }, profiles) {
-  const name = templateName(form, session.name)
+  const name = aliasField(form, '模板名称', session.name)
   name.disabled = session.enabled && target.enabled
   form.append(node('small', name.disabled ? '先停用模板并保存，再重新打开编辑器即可改名或修改端口。'
     : '使用 1 至 64 个英文字母、数字、下划线或连字符。首字符不能是连字符。'))
@@ -102,7 +102,17 @@ function sessionForm(form, { session, target }, profiles) {
 }
 
 function targetForm(form, { target }) {
-  form.append(node('p', '影响模板 · ' + (target.used_by.join('、') || '无')))
+  const name = aliasField(form, '主机别名', target.name, '例如 n2830')
+  // Legacy TOML aliases outside the new-name grammar can still be enabled or disabled.
+  const pattern = name.pattern
+  const validateRename = () => {
+    if (name.value === target.name) name.removeAttribute('pattern')
+    else name.pattern = pattern
+  }
+  name.addEventListener('input', validateRename)
+  validateRename()
+  form.append(node('small', '支持 1 至 64 个英文字母、数字、下划线或连字符，首字符不能是连字符。改名请单独保存，无需停用主机。'))
+  form.append(node('p', '同步更新以下模板的主机引用，模板名称保持不变 · ' + (target.used_by.join('、') || '无')))
   const enabled = field(form, '启用主机', target.enabled, 'checkbox')
   const host = field(form, '主机地址', target.host)
   const port = field(form, 'SSH 端口', target.port, 'number')
@@ -115,13 +125,17 @@ function targetForm(form, { target }) {
   }
   form.append(node('small', target.managed ? '项目身份与地址和账号绑定，变更时请使用修复认证。' : target.provider_kind === 'hub_local'
     ? '换址前请先停用主机，关闭关联终端并停止原监听。保存地址后再单独启用，启用会验证公钥登录。'
-    : 'Agent 主机仅支持启停。'))
+    : 'Agent 主机支持改名和启停。'))
   return () => {
     const body = {}
     if (enabled.checked !== target.enabled) body.enabled = enabled.checked
     if (host.value !== target.host) body.host = host.value
     if (Number(port.value) !== target.port) body.port = Number(port.value)
     if (user.value !== target.user) body.user = user.value
+    if (name.value !== target.name) {
+      if (Object.keys(body).length) throw Error('主机改名需要单独保存，请先还原其他修改。')
+      body.rename_to = name.value
+    }
     if ('enabled' in body && Object.keys(body).length > 1) throw Error('请分开保存主机地址和启用状态。')
     return ['targets', target.name, body]
   }

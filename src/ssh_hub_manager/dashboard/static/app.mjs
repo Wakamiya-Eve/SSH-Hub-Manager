@@ -418,7 +418,8 @@ async function openEditor(kind, detail, etag) {
       refreshSettings()
       const savedName = resource === 'init-profiles' ? name : result.data.name
       const notes = []
-      if (fields.rename_to) notes.push(element('p', name + ' → ' + savedName + '。历史日志保留旧名。'))
+      if (fields.rename_to) notes.push(element('p', name + ' → ' + savedName +
+        (hostEdit ? '。关联模板已指向新别名，模板名称和监听端口保持不变。' : '。历史日志保留旧名。')))
       if (kind === 'session' && (fields.rename_to || 'listen_port' in fields)) {
         notes.push(element('p', '启用主机和模板后，统一 Gateway 才会开放新入口。'))
       }
