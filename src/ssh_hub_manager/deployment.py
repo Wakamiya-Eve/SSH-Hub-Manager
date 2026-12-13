@@ -175,23 +175,31 @@ def render_bundle(config, *, user, host_key, sshd_path="/usr/sbin/sshd", python_
         # Dtach masters and recorders remain independent transient user
         # services. The gateway itself runs as the same non-root runtime user.
         unit_dependency = ["After=network-online.target"]
-        listener_unit = "ssh-hub-channel-gateway-dtach@.service"
+        listener_unit = "ssh-hub-gateway.service"
         backend_preflight = [f"ExecStartPre={command} backend-ready"]
 
+    unified = config.session_backend.kind == "dtach"
+    entry = "gateway-serve-all" if unified else "gateway-serve %i"
+    if not unified:
+        backend_preflight.append(f"ExecStartPre={command} gateway-check %i --host-key {key}")
     listener_lines = [
-        "[Unit]", "Description=SSH Hub native channel gateway %i",
+        "[Unit]", "Description=SSH Hub native channel gateway",
         *unit_dependency,
         "Wants=network-online.target",
         "",
         "[Service]", "Type=simple", f"User={user}", "UMask=0077",
-        f"ExecStartPre={command} gateway-check %i --host-key {key}",
         *backend_preflight,
-        f"ExecStart={command} gateway-serve %i --host-key {key}",
+        f"ExecStart={command} {entry} --host-key {key}",
         "KillMode=control-group", "Restart=on-failure", "RestartSec=3",
         "TimeoutStopSec=15",
         "", "[Install]", "WantedBy=multi-user.target", "",
     ]
     files[listener_unit] = "\n".join(listener_lines)
+
+    if unified:
+        # Stay available even when the last template is disabled.
+        files["enable-gateways.sh"] = "#!/bin/sh\nset -eu\nsystemctl enable --now ssh-hub-gateway.service\n"
+        return files
 
     enabled_sessions = [
         name for name, session in sorted(config.sessions.items())

@@ -54,7 +54,7 @@ def _dtach_managed(configured):
     return load_config(path)
 
 
-def test_dtach_bundle_uses_per_session_user_services(configured):
+def test_dtach_bundle_uses_one_gateway_and_independent_runtime_services(configured):
     config = _dtach_managed(configured)
     files = render_bundle(
         config,
@@ -63,16 +63,18 @@ def test_dtach_bundle_uses_per_session_user_services(configured):
         python_executable="/opt/hub/bin/python",
     )
     assert "ssh-hub-backend.service" not in files
-    assert "ssh-hub-channel-gateway-dtach@.service" in files
+    assert "ssh-hub-gateway.service" in files
     assert "ssh-hub-channel-gateway@.service" not in files
-    listener = files["ssh-hub-channel-gateway-dtach@.service"]
+    listener = files["ssh-hub-gateway.service"]
     assert "backend-ready" in listener
     assert "User=hubuser" in listener
     assert "Requires=ssh-hub-backend.service" not in listener
     assert "KillMode=control-group" in listener
-    assert "systemctl enable --now ssh-hub-channel-gateway-dtach@test-default.service" in files["enable-gateways.sh"]
-    assert "gateway-check %i --host-key /etc/ssh/key" in listener
-    assert "gateway-serve %i --host-key /etc/ssh/key" in listener
+    assert "systemctl enable --now ssh-hub-gateway.service" in files["enable-gateways.sh"]
+    assert "%i" not in listener
+    assert "gateway-serve-all --host-key /etc/ssh/key" in listener
+    assert render_bundle(replace(config, sessions={}), user="hubuser",
+                         host_key=Path("/etc/ssh/key"), python_executable="/opt/hub/bin/python") == files
 
 
 def test_dtach_service_dependencies_require_user_manager_and_linger(

@@ -32,6 +32,7 @@ export function createApi(token, signal, send = fetch) {
   }
   return {
     sessions: () => request('sessions'),
+    gateway: () => request('configurations/gateway', {}, true),
     configurations: () => request('configurations/sessions', {}, true),
     configuration: name => request('configurations/sessions/' + encodeURIComponent(name), {}, true),
     createTemplate: (etag, fields) => {

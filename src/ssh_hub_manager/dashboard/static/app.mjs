@@ -136,9 +136,22 @@ const statusLabel = enabled => enabled ? '启用' : '停用'
 const reasons = { target_disabled: '主机已停用', unsupported_backend: '后端不支持',
   requires_forwarded_agent: '需要客户端转发 SSH Agent', session_disabled: '模板已停用' }
 
-function renderConfigurations({ data, etag }) {
+function gatewayLabel(report, etag, item) {
+  if (!secure) return '需 HTTPS'
+  if (!report) return '状态未知'
+  if (report.etag !== etag || '"' + report.data.revision + '"' !== etag) return '版本未同步'
+  const row = report.data.listeners.find(entry => entry.name === item.name)
+  if (!row || row.port !== item.listen_port) return '状态未知'
+  if (row.port == null) return '无端口'
+  if (row.state === 'failed') return row.error === 'bind_failed' ? '绑定失败' : '预检失败'
+  return { listening: '监听中', recovery: '仅恢复', stopped: '未监听' }[row.state]
+}
+
+function renderConfigurations({ data, etag, report }) {
   byId('config-error').textContent = ''
   byId('config-count').textContent = `共 ${data.length} 项 · ${clock()} 读取`
+  if (report) byId('config-count').textContent += ' · Gateway PID ' + report.data.pid
+  else if (secure) byId('config-count').textContent += ' · 无法读取统一 Gateway'
   table('templates', data, item => {
     const name = element('strong', item.name)
     name.append(element('small', item.backend + ' · ' + statusLabel(item.enabled)))
@@ -146,7 +159,9 @@ function renderConfigurations({ data, etag }) {
     host.append(element('small', statusLabel(item.target_enabled)))
     const qualify = item.can_create ? element('span', '可创建', 'badge') :
       element('span', reasons[item.unavailable_reason] || '不可用', 'muted')
-    return [name, host, item.listen_port ?? '未设置', item.init_profile ?? '无', qualify,
+    const label = gatewayLabel(report, etag, item)
+    const status = element('span', label, label === '监听中' ? 'badge' : 'muted')
+    return [name, host, item.listen_port ?? '未设置', status, item.init_profile ?? '无', qualify,
       secure ? button('查看详情', () => configurationDialog(item.name, etag)) : '需 HTTPS']
   }, '当前没有连接模板')
 }
@@ -374,6 +389,9 @@ async function configurationDialog(name, version, host = false) {
     }
     if (host) return showHost(data, etag)
     const { session, target, profile, listen_hosts } = data
+    const report = await state.api.gateway().catch(() => null)
+    if (state !== current || !loading.isConnected || !dialog.open) return
+    const row = report?.data.listeners.find(entry => entry.name === name)
     const edits = element('div', null, 'actions')
     edits.append(button('编辑模板', () => openEditor('session', data, etag)),
       button('编辑初始化', () => openEditor('profile', data, etag)))
@@ -387,7 +405,9 @@ async function configurationDialog(name, version, host = false) {
       element('h3', '模板与 Gateway'),
       fields([
         ['关联主机', target.name + ' · ' + statusLabel(target.enabled)],
-        ['Gateway 监听地址', listen_hosts.join('、')], ['监听端口', session.listen_port ?? '未设置'],
+        ['Gateway 状态', gatewayLabel(report, etag, session)],
+        ['实际监听', row?.addresses.map(ip => ip + ' · ' + row.port).join('、') || (report ? '无' : '未知')],
+        ['配置监听地址', listen_hosts.join('、')], ['监听端口', session.listen_port ?? '未设置'],
         ['模板 / 后端', statusLabel(session.enabled) + ' · ' + session.backend],
         ['终端日志', statusLabel(session.logging)],
       ]), ...initialization(profile))
@@ -598,7 +618,11 @@ function login(token) {
     renderLogs()
   }, onError('logs-error'))
   byId('login').hidden = true
-  state.refreshConfigurations = refresher(api.configurations, result => {
+  state.refreshConfigurations = refresher(async () => {
+    const list = await api.configurations()
+    const report = secure ? await api.gateway().catch(() => null) : null
+    return { ...list, report }
+  }, result => {
     if (current === state && !byId('configurations').hidden) renderConfigurations(result)
   }, error => {
     if (current !== state || byId('configurations').hidden) return

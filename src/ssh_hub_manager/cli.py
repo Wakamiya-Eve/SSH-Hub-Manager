@@ -69,6 +69,9 @@ def _parser() -> argparse.ArgumentParser:
     gateway_serve = subparsers.add_parser("gateway-serve", help="run the native SSH channel gateway")
     gateway_serve.add_argument("session")
     gateway_serve.add_argument("--host-key", type=Path, required=True)
+    unified = subparsers.add_parser("gateway-serve-all", help="serve all dtach templates")
+    unified.add_argument("--host-key", type=Path, required=True)
+    subparsers.add_parser("gateway-status", help="inspect unified listeners; fail if not converged")
     listener = subparsers.add_parser("gateway-config", help="render dedicated sshd listener config")
     listener.add_argument("session")
     listener.add_argument("--user", required=True, help="non-root Hub runtime account")
@@ -138,10 +141,29 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[FAIL] {exc}", file=sys.stderr)
             return 1
 
-    if args.command == "gateway-serve":
+    if args.command == "gateway-status":
+        import json
+        from .gateway.manager import query
+        from .config_store import read
         try:
-            from .gateway.channel_gateway import serve_gateway
-            asyncio.run(serve_gateway(config, args.session, args.host_key))
+            snapshot = read(config.source_path)
+            report = query(snapshot.config)
+            print(json.dumps(report))
+            return int(report["revision"] != snapshot.revision or any(
+                row["state"] == "failed" for row in report["listeners"]
+            ))
+        except (OSError, ValueError):
+            print("[FAIL] unified Gateway unavailable", file=sys.stderr)
+            return 1
+
+    if args.command in {"gateway-serve", "gateway-serve-all"}:
+        try:
+            if args.command == "gateway-serve-all":
+                from .gateway.manager import serve_all
+                asyncio.run(serve_all(config, args.host_key))
+            else:
+                from .gateway.channel_gateway import serve_gateway
+                asyncio.run(serve_gateway(config, args.session, args.host_key))
             return 0
         except KeyboardInterrupt:
             return 0

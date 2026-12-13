@@ -180,3 +180,17 @@ class DeploymentAction(BaseModel):
 class EditResult(BaseModel):
     name: str
     actions: list[DeploymentAction]
+
+
+class ListenerView(BaseModel):
+    name: str
+    port: int | None
+    addresses: list[str]
+    state: Literal["listening", "recovery", "stopped", "failed"]
+    error: Literal["bind_failed", "check_failed"] | None = None
+
+
+class GatewayView(BaseModel):
+    pid: int
+    revision: str
+    listeners: list[ListenerView]

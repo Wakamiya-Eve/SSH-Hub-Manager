@@ -15,9 +15,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from ..backends import BackendError
 from ..config_store import Conflict, StaleRevision
 from ..session_log import LogError
+from ..gateway import manager
 from .edits import Delete, Edit, save
 from .schemas import (
-    Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview,
+    GatewayView, Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview,
     ProfileView, SessionDetail, SessionView, TargetView,
     EditResult, ProfilePut, SessionPatch, TargetPatch, TemplateCreate,
 )
@@ -181,6 +182,13 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
         if request.scope["scheme"] != "https":
             raise HTTPException(status_code=403, detail="HTTPS required")
         return snapshot(response)
+
+    @app.get(config_root + "/gateway", response_model=GatewayView)
+    def gateway(view: ConfigurationView = Depends(private_snapshot)):
+        try:
+            return GatewayView.model_validate(manager.query(view.config))
+        except (OSError, ValueError):
+            return _error(503, "gateway_unavailable")
 
     @app.get(config_root + "/sessions", response_model=list[SessionView])
     def templates(view: ConfigurationView = Depends(snapshot)):

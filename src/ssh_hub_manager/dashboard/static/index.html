@@ -85,7 +85,7 @@
     </section>
     <section id="configurations" hidden>
       <div class="line heading">
-        <div><h1>模板配置</h1><small>管理主机引用、初始化与 Gateway 端口。「可创建」表示允许创建终端，未检测 Gateway 是否在线。</small></div>
+        <div><h1>模板配置</h1><small>管理主机引用、初始化与 Gateway 端口。「可创建」只表示面板允许新建终端。监听状态由统一 Gateway 报告，不探测目标主机。</small></div>
         <div class="actions">
           <button id="new-template" class="primary" hidden>新增模板</button>
           <button id="resources" hidden>初始化配置</button>
@@ -97,7 +97,7 @@
       <section class="panel">
         <h2>连接模板 <small id="config-count" role="status"></small></h2>
         <div class="scroll"><table aria-label="连接模板">
-          <thead><tr><th>模板 / 后端</th><th>关联主机</th><th>Gateway 端口</th><th>初始化配置</th><th>面板创建资格</th><th>操作</th></tr></thead>
+          <thead><tr><th>模板 / 后端</th><th>关联主机</th><th>Gateway 端口</th><th>Gateway 状态</th><th>初始化配置</th><th>面板创建资格</th><th>操作</th></tr></thead>
           <tbody id="templates"></tbody>
         </table></div>
       </section>

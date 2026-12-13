@@ -9,7 +9,7 @@ Persistent PTY ownership remains in SessionCoordinator/SessionRuntime.
 from __future__ import annotations
 
 import asyncio
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 import fnmatch
 import fcntl
 import ipaddress
@@ -1132,7 +1132,8 @@ class GatewaySSHSession(asyncssh.SSHServerSession):
                     pass
 
 
-async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:
+@asynccontextmanager
+async def listener_group(config: HubConfig, name: str, host_key: Path):
     """Run one target-specific gateway on every configured local address."""
     check_gateway(config, name, host_key)
     session = resolve_session(config, name, allow_disabled=config.session_backend.kind == "dtach")
@@ -1175,7 +1176,7 @@ async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:
             )
             listeners.append(listener)
 
-        await asyncio.gather(*(listener.wait_closed() for listener in listeners))
+        yield listeners
     finally:
         for listener in listeners:
             listener.close()
@@ -1184,3 +1185,9 @@ async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:
                 *(listener.wait_closed() for listener in listeners),
                 return_exceptions=True,
             )
+
+
+async def serve_gateway(config: HubConfig, name: str, host_key: Path) -> None:
+    # Retained for tmux and rollback of an existing per-template installation.
+    async with listener_group(config, name, host_key) as listeners:
+        await asyncio.gather(*(listener.wait_closed() for listener in listeners))

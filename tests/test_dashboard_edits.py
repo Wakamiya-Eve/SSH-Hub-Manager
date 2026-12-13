@@ -544,3 +544,21 @@ def test_rename_without_gateway_and_with_disabled_host(site):
     assert load_config(path).sessions["renamed"].enabled
     assert http.get(TEMPLATES + "/renamed").json()["unavailable_reason"] == "target_disabled"
     assert write(http, TEMPLATES + "/renamed", {"rename_to": "other"}).status_code == 409
+
+
+def test_gateway_requires_https_and_never_guesses_from_configuration(site, monkeypatch):
+    http, _, _ = site
+    url = ROOT + "/gateway"
+    query = Mock(side_effect=OSError("private path"))
+    monkeypatch.setattr(app.manager, "query", query)
+    assert http.get("http://127.0.0.1:8780" + url).status_code == 403
+    assert http.get(url, headers={"Authorization": "bad"}).status_code == 401
+    query.assert_not_called()
+    assert http.get(url).json() == {"detail": "gateway_unavailable"}
+    query.side_effect = None
+    query.return_value = dict(pid=123, revision="a"*64, private="secret", listeners=[
+        dict(name="test-default", port=2222, addresses=[], state="stopped")])
+    result = http.get(url)
+    assert result.status_code == 200 and "secret" not in result.text
+    assert result.json()["listeners"][0]["state"] == "stopped"
+    assert http.get(ROOT + "/sessions").json()[0]["can_create"]
