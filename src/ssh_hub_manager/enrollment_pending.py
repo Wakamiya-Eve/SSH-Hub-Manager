@@ -35,6 +35,7 @@ class Pending:
     host_fingerprint: str
     installation: str
     previous: str
+    connect_timeout: int = 8
 
     def __post_init__(self):
         if (not re.fullmatch("[0-9a-f]{32}", self.key_id) or
@@ -42,6 +43,7 @@ class Pending:
                 not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", self.fingerprint) or
                 not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", self.host_fingerprint) or
                 self.installation not in ("added", "unchanged", "unknown") or
+                type(self.connect_timeout) is not int or not 1 <= self.connect_timeout <= 120 or
                 self.target_kind not in ("new", "existing")):
             raise KeyStoreError("invalid pending record")
 
@@ -49,13 +51,38 @@ class Pending:
     def start(cls, target, kind, identity, pin, previous):
         return cls(target.name, target.host, target.port, target.user, kind,
                    identity.key.key_id, identity.key.fingerprint, pin.fingerprint,
-                   "unknown", _digest(asdict(previous) if previous else None))
+                   "unknown", _digest(asdict(previous) if previous else None), target.connect_timeout)
 
     def matches(self, target, kind, fingerprint, previous, published):
         return (self.name == target.name and self.host == target.host and
                 _account(self) == _account(target) and self.target_kind == kind and
                 self.host_fingerprint == fingerprint and
                 (published or self.previous == _digest(asdict(previous) if previous else None)))
+
+
+def _records(directory):
+    for name in os.listdir(directory):
+        if not name.endswith(".json"):
+            continue
+        try:
+            raw = _read(directory, name)
+        except FileNotFoundError:  # Another account just committed.
+            continue
+        try:
+            item = Pending(**json.loads(raw))
+            if name != _digest(item.name) + ".json":
+                raise KeyStoreError("invalid pending record")
+            yield item
+        except (TypeError, AttributeError, ValueError) as exc:
+            raise KeyStoreError("invalid pending record") from exc
+
+
+def pending_records(store: KeyStore) -> dict[str, Pending]:
+    """Read-only recovery view, including new targets not yet present in TOML."""
+    if not os.path.lexists(store.root / "pending"):
+        return {}
+    with _directory(store.root), _directory(store.root / "pending") as directory:
+        return {item.name: item for item in _records(directory)}
 
 
 @dataclass(frozen=True)
@@ -69,23 +96,11 @@ class Journal:
 
     def find(self) -> Pending | None:
         found = None
-        for name in os.listdir(self.directory):
-            if not name.endswith(".json"):
-                continue
-            try:
-                raw = _read(self.directory, name)
-            except FileNotFoundError:  # Another account just committed.
-                continue
-            try:
-                item = Pending(**json.loads(raw))
-                if name != _digest(item.name) + ".json":
-                    raise KeyStoreError("invalid pending record")
-                if name == self.filename:
-                    found = item
-                elif _account(item) == _account(self.target):
-                    raise Conflict("account already pending")
-            except (TypeError, AttributeError, ValueError) as exc:
-                raise KeyStoreError("invalid pending record") from exc
+        for item in _records(self.directory):
+            if item.name == self.target.name:
+                found = item
+            elif _account(item) == _account(self.target):
+                raise Conflict("account already pending")
         return found
 
     def write(self, item: Pending):

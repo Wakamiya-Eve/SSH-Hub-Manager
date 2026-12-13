@@ -254,15 +254,52 @@ function resourceActions(resource, label, item, etag, inspect) {
   const group = element('div')
   const actions = element('div', null, 'actions')
   const remove = button('删除' + label, () => confirmDelete(resource, label, item.name, etag))
-  remove.disabled = item.used_by.length > 0
+  const busy = resource === 'targets' && ['pending', 'initializing'].includes(current.hostStates?.get(item.name)?.state)
+  remove.disabled = busy || item.used_by.length > 0
   remove.className = 'destructive'
   actions.append(inspect, remove)
   group.append(actions)
-  if (remove.disabled) group.append(element('small', '仍有 ' + item.used_by.length + ' 个模板引用，无法删除'))
+  if (busy) group.append(element('small', '请先完成接入任务'))
+  else if (remove.disabled) group.append(element('small', '仍有 ' + item.used_by.length + ' 个模板引用，无法删除'))
   return group
 }
 
-function renderHosts({ data, etag }) {
+const enrollmentLabels = { uninitialized: '未初始化', external: '外部凭据', initializing: '处理中',
+  pending: '待续办', ready: '已初始化', auth_failed: '认证异常' }
+const checkLabels = { connected: '登录成功', auth_failed: '公钥被拒绝', key_missing: '密钥缺失或不可用',
+  trust_mismatch: '主机指纹异常', unreachable: '连接未成功' }
+
+async function enrollHost(mode, host, info, etag) {
+  const state = current
+  if (!secure || !state) return
+  const box = element('div', null, 'enrollment editor')
+  const title = { initialize: host ? '初始化连接' : '新增主机', repair: '修复认证',
+    resume: '续办初始化', verify: '测试连接', status: '接入进度' }[mode]
+  showDetail(title + (host ? ' · ' + host.name : ''), box)
+  try {
+    const { wizard } = await import('./enrollment.mjs')
+    if (state !== current || !dialog.open || !box.isConnected) return
+    wizard({ box, mode, host, info, etag, api: state.api, element, button, fields, errorMessage,
+      active: () => current === state, refresh: state.refreshHosts, close: () => dialog.close() })
+  } catch {
+    box.textContent = '无法加载主机接入向导，请刷新页面。'
+  }
+}
+
+function renderHosts({ data, etag, states }) {
+  current.hostVersion = etag
+  current.hostStates = new Map(states.map(item => [item.name, item]))
+  byId('new-host').disabled = !etag
+  const pending = byId('pending-hosts')
+  pending.replaceChildren()
+  for (const item of states) {
+    if (data.some(t => t.name === item.name)) continue
+    if (item.job_id || item.pending) {
+      const mode = item.job_id ? 'status' : 'resume'
+      pending.append(button((item.job_id ? '查看进度 · ' : '续办初始化 · ') + item.name,
+        () => enrollHost(mode, { name: item.name }, item, etag)))
+    }
+  }
   byId('hosts-error').textContent = ''
   byId('hosts-count').textContent = `共 ${data.length} 台 · ${clock()} 读取`
   table('host-rows', data, host => {
@@ -272,7 +309,9 @@ function renderHosts({ data, etag }) {
       (host.host.includes(':') ? '[' + host.host + ']' : host.host) + ':' + host.port)
     endpoint.append(element('small', incomplete(host) ? 'SSH 端口 ' + host.port : host.user))
     const auth = element('span', host.provider_kind === 'forwarded_agent' ? '转发 Agent' : 'Hub 本地密钥')
-    auth.append(element('small', identityReference(host)))
+    const info = current.hostStates.get(host.name)
+    auth.append(element('small', enrollmentLabels[info?.state] || '状态未知'))
+    auth.append(element('small', checkLabels[info?.last_check] || identityReference(host)))
     return [name, endpoint, auth, host.used_by.join('、') || '无',
       resourceActions('targets', '主机', host, etag, button('查看详情', () => configurationDialog(host.name, etag, true)))]
   }, '当前没有目标主机')
@@ -280,7 +319,24 @@ function renderHosts({ data, etag }) {
 
 function showHost(host, etag) {
   const actions = element('div', null, 'actions')
-  actions.append(button('编辑主机', () => openEditor('target', { target: host }, etag)))
+  const info = current.hostStates?.get(host.name)
+  const local = host.provider_kind === 'hub_local'
+  const run = mode => () => enrollHost(mode, host, info, etag)
+  const managed = info?.managed
+  const edit = button('编辑主机', () => openEditor('target', { target: { ...host, managed } }, etag))
+  edit.disabled = info?.state === 'initializing' || !!info?.pending
+  actions.append(edit)
+  if (info?.job_id) actions.append(button('查看进度', run('status')))
+  else if (info?.pending && info.state !== 'initializing') actions.append(button('续办初始化', run('resume')))
+  else if (local && info && info.state !== 'initializing') {
+    if (!incomplete(host) && host.has_identity) actions.append(button('测试连接', run('verify')))
+    if (!host.enabled) {
+      const repair = info.state !== 'uninitialized'
+      const start = button(repair ? '修复认证' : '初始化连接', run(repair ? 'repair' : 'initialize'))
+      start.className = 'primary'
+      actions.append(start)
+    }
+  }
   const note = incomplete(host) ? '地址或账号仍为占位值，请在启用前补全。' : ''
   showDetail(host.name, actions, element('h3', 'SSH 连接'),
     fields([['主机状态', statusLabel(host.enabled)], ['主机地址', host.host], ['SSH 用户', host.user],
@@ -289,8 +345,11 @@ function showHost(host, etag) {
     element('h3', '认证与信任'),
     fields([['认证方式', host.credential_provider === host.provider_kind ? host.provider_kind :
       host.credential_provider + ' · ' + host.provider_kind], ['身份文件引用', identityReference(host)],
+      ['接入状态', enrollmentLabels[info?.state] || '未知'],
+      ['项目公钥指纹', info?.key_fingerprint || '无'], ['最近测试', checkLabels[info?.last_check] || '暂无记录'],
       ['主机指纹校验', host.known_hosts_source === 'target' ? '严格 · 主机配置' : '严格 · 全局配置']]),
-    element('small', note + '此页仅读取配置，未检查文件是否存在或能否登录。面板不提供密钥编辑。'))
+    element('small', note + (managed ? '项目密钥已绑定此主机。' : '外部路径仅为引用，未检查文件或登录能力。') +
+      (local && host.enabled ? '如需更换身份，请先停用主机并关闭关联终端。' : '')))
 }
 
 async function resourceDialog(creating = false) {
@@ -442,6 +501,8 @@ function switchView(view) {
   for (const id of ['templates', 'host-rows', 'config-error', 'hosts-error', 'config-count', 'hosts-count']) {
     byId(id).replaceChildren()
   }
+  byId('pending-hosts').replaceChildren()
+  byId('new-host').disabled = true
   current.templateVersion = null
   byId('apply-gateway').hidden = true
   if (view === 'dashboard') return refreshAll()
@@ -647,11 +708,17 @@ function login(token) {
     byId('config-count').textContent = '读取失败'
     byId('config-error').textContent = errorMessage(error)
   })
-  state.refreshHosts = refresher(api.targets, result => {
+  state.refreshHosts = refresher(async () => {
+    const [list, states] = await Promise.all([api.targets(), api.enrollmentStates()])
+    if (list.etag !== states.etag) throw Object.assign(Error('配置已变化，请刷新主机'), { status: 412 })
+    return { ...list, states: states.data }
+  }, result => {
     if (current === state && !byId('hosts').hidden) renderHosts(result)
   }, error => {
     if (current !== state || byId('hosts').hidden) return
     byId('host-rows').replaceChildren()
+    byId('pending-hosts').replaceChildren()
+    byId('new-host').disabled = true
     byId('hosts-count').textContent = '读取失败'
     byId('hosts-error').textContent = errorMessage(error)
   })
@@ -675,7 +742,7 @@ function logout(message = '') {
   dialog.close()
   content.replaceChildren()
   for (const id of ['sessions', 'attached', 'logs', 'sessions-error', 'logs-error', 'notice',
-                    'config-error', 'config-count', 'templates', 'hosts-error', 'hosts-count', 'host-rows', 'title']) {
+                    'config-error', 'config-count', 'templates', 'hosts-error', 'hosts-count', 'host-rows', 'pending-hosts', 'title']) {
     byId(id).replaceChildren()
   }
   for (const id of ['total', 'clients', 'files']) byId(id).textContent = '—'
@@ -697,6 +764,8 @@ byId('login').addEventListener('submit', event => {
 })
 byId('logout').addEventListener('click', () => logout())
 byId('hosts-tab').addEventListener('click', () => switchView('hosts'))
+byId('new-host').hidden = !secure
+byId('new-host').addEventListener('click', () => enrollHost('initialize', null, null, current.hostVersion))
 byId('refresh-hosts').addEventListener('click', () => current.refreshHosts())
 byId('config-tab').addEventListener('click', () => switchView('configurations'))
 byId('overview-tab').addEventListener('click', () => switchView('dashboard'))

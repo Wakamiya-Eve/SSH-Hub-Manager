@@ -111,9 +111,9 @@ function targetForm(form, { target }) {
   port.max = 65535
   for (const input of [host, port, user]) {
     input.required = true
-    input.disabled = target.enabled || target.provider_kind !== 'hub_local'
+    input.disabled = target.enabled || target.managed || target.provider_kind !== 'hub_local'
   }
-  form.append(node('small', target.provider_kind === 'hub_local'
+  form.append(node('small', target.managed ? '项目身份与地址和账号绑定，变更时请使用修复认证。' : target.provider_kind === 'hub_local'
     ? '换址前请先停用主机，关闭关联终端并停止原监听。保存地址后再单独启用，启用会验证公钥登录。'
     : 'Agent 主机仅支持启停。'))
   return () => {

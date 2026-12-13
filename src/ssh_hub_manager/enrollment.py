@@ -105,6 +105,18 @@ class Probes:
                 self._pending[result.probe_id] = (now + result.expires_in, actor, pin)
         return result
 
+    def approve(self, config: HubConfig, probe_id: str, *, actor: str, host: str,
+                port: int, expected_fingerprint: str) -> str:
+        """Exchange a probe for a one-use Dashboard approval, preserving its deadline."""
+        with self._lock:
+            deadline = self._pending.get(probe_id, (0,))[0]
+        pin = self.confirm(config, probe_id, actor=actor, host=host, port=port,
+                           expected_fingerprint=expected_fingerprint)
+        approved = secrets.token_urlsafe(24)
+        with self._lock:
+            self._pending[approved] = (deadline, "approved:" + actor, pin)
+        return approved
+
     def confirm(self, config: HubConfig, probe_id: str, *, actor: str, host: str,
                 port: int, expected_fingerprint: str) -> HostPin:
         with self._lock:
@@ -119,20 +131,33 @@ class Probes:
         return pin
 
 
-def verify(config: HubConfig, target: Target, store: KeyStore) -> bool:
+def identity_check(config: HubConfig, target: Target, store: KeyStore) -> str:
     """Verify the exact saved local identity without changing policy or TOML."""
     if config.targets.get(target.name) != target or not target.enabled:
-        return False
+        return "key_missing"
     if config.credential_providers[target.credential_provider].kind != "hub_local":
-        return False
+        return "key_missing"
     path = target.identity_file
     if path is None:
-        return False
+        return "key_missing"
     if path.is_relative_to(store.root / "identities"):
         store.verify_saved(target)
     else:
         store.check_external(path)
-    return preflight_target(target, config).status == "connected"
+    result = preflight_target(target, config)
+    if result.status == "connected":
+        return "connected"
+    # OpenSSH diagnostics are private. Only surface the small status vocabulary.
+    detail = result.detail.casefold() if isinstance(getattr(result, "detail", None), str) else ""
+    if "host key verification failed" in detail or "host identification has changed" in detail:
+        return "trust_mismatch"
+    if "permission denied" in detail:
+        return "auth_failed"
+    return "unreachable"
+
+
+def verify(config: HubConfig, target: Target, store: KeyStore) -> bool:
+    return identity_check(config, target, store) == "connected"
 
 
 @dataclass(frozen=True, repr=False)

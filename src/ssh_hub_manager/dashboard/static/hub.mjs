@@ -10,7 +10,18 @@ export function createApi(token, signal, send = fetch) {
         404: '记录已不存在，请刷新', 409: '会话状态已变化或操作未完成',
         412: '配置已变化，请保留草稿并重新读取后合并', 428: '缺少配置版本，请重新读取',
         422: '请检查填写的字段、引用和配置格式', 503: '本地资源暂不可用，请核对保存结果' }
-      if (versioned && response.status === 409) {
+      if (path.startsWith('enrollment') && [403, 409, 503].includes(response.status)) {
+        const reason = (await response.json().catch(() => ({}))).detail
+        const messagesByReason = {
+          endpoint_denied: '仅允许管理员批准网段内的 IPv4 地址',
+          trust_mismatch: '主机信任记录冲突或不可读，请管理员核实',
+          invalid_probe: '指纹不匹配或确认已失效，请重新核验',
+          probe_unavailable: '无法读取主机指纹，请检查地址、端口及 SSH 服务',
+          enrollment_busy: '同一主机或账户已有任务，请刷新主机状态',
+          not_verifiable: '请先完成主机配置，并使用 Hub 本地密钥',
+        }
+        if (Object.hasOwn(messagesByReason, reason)) messages[response.status] = messagesByReason[reason]
+      } else if (versioned && response.status === 409) {
         const reasons = {
           name_reserved: '模板名已使用、已退役或与保留的实例名称冲突',
           live_runtime: '仍有存活终端，请先关闭相关实例',
@@ -19,6 +30,8 @@ export function createApi(token, signal, send = fetch) {
           port_busy: '端口已被占用或分配', gateway_running: '请先停用模板并确认该端口已释放',
           profile_exists: '初始化配置名称已存在', profile_users_changed: '引用模板已变化，请重新核对',
           preflight_failed: '公钥登录预检未通过，主机保持停用',
+          pending_identity: '该主机仍有接入待办，请先续办初始化',
+          managed_identity: '项目密钥已绑定此主机，请通过修复认证变更地址',
           agent_endpoint: '转发 Agent 的主机不支持在此修改地址',
         }
         const body = await response.json().catch(() => ({}))
@@ -35,6 +48,23 @@ export function createApi(token, signal, send = fetch) {
     return response.json()
   }
   return {
+    enrollmentStates: () => request('enrollment/targets', {}, true),
+    enrollmentKeys: () => request('enrollment/keys'),
+    enrollmentJob: id => request('enrollments/' + encodeURIComponent(id)),
+    probeHost: (host, port) => request('enrollment/probes', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host, port }),
+    }),
+    confirmHost: fields => request('enrollment/confirmations', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields),
+    }),
+    enroll: (fields, etag) => {
+      const headers = { 'Content-Type': 'application/json' }
+      if (fields.mode !== 'verify') {
+        if (!etag) throw Error('Missing configuration version')
+        headers['If-Match'] = etag
+      }
+      return request('enrollments', { method: 'POST', headers, body: JSON.stringify(fields) })
+    },
     sessions: () => request('sessions'),
     applyGateway: etag => request('configurations/gateway/apply', {
       method: 'POST', headers: { 'If-Match': etag },

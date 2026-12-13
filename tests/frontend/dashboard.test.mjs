@@ -167,3 +167,22 @@ test('template creation and deletion are versioned and separate from runtime req
     ['/api/v1/configurations/sessions/new', 'DELETE', '"next"', undefined],
   ])
 })
+
+test('enrollment binds If-Match on mutations and keeps bootstrap out of URLs and verify', async () => {
+  const calls = []
+  const api = createApi('token', undefined, async (url, init) => {
+    calls.push({ url, init })
+    return { ok: true, json: async () => ({}) }
+  })
+  await api.probeHost('192.0.2.1', 22)
+  await api.confirmHost({ probe_id: 'only-once' })
+  await api.enroll({ mode: 'initialize', bootstrap: { type: 'password', password: 'dispose' } }, '"rev"')
+  await api.enrollmentJob('a/b')
+  await api.enroll({ mode: 'verify', name: 'target' })
+  assert.deepEqual(calls.map(c => c.url), ['/api/v1/enrollment/probes', '/api/v1/enrollment/confirmations',
+    '/api/v1/enrollments', '/api/v1/enrollments/a%2Fb', '/api/v1/enrollments'])
+  assert.equal(calls[2].init.headers['If-Match'], '"rev"')
+  assert.equal(calls[4].init.headers['If-Match'], undefined)
+  assert.equal(calls.filter(c => c.init.body?.includes('dispose')).length, 1)
+  assert.throws(() => api.enroll({ mode: 'repair' }))
+})

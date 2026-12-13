@@ -16,6 +16,7 @@ from ..backends import BackendError
 from ..config_store import Conflict, StaleRevision
 from ..session_log import LogError
 from ..gateway import manager
+from . import enrollment
 from .edits import Delete, Edit, save
 from .schemas import (
     GatewayView, Archive, CloseResult, ConfiguredSession, CreateSession, LiveSession, Preview,
@@ -92,6 +93,7 @@ _PUBLIC = {
     "/static/style.css": ("style.css", "text/css"),
     "/static/hub.mjs": ("hub.mjs", "text/javascript"),
     "/static/app.mjs": ("app.mjs", "text/javascript"),
+    "/static/enrollment.mjs": ("enrollment.mjs", "text/javascript"),
     "/static/editor.mjs": ("editor.mjs", "text/javascript"),
 }
 
@@ -101,7 +103,7 @@ def _error(status: int, detail: str) -> JSONResponse:
     return JSONResponse({"detail": detail}, status_code=status, headers=headers)
 
 
-def create_app(service: DashboardService, token: str) -> FastAPI:
+def create_app(service: DashboardService, token: str, *, enrollment_networks=()) -> FastAPI:
     if not re.fullmatch(r"[!-~]{32,}", token):
         raise ValueError("set SSH_HUB_DASHBOARD_TOKEN to at least 32 printable non-space ASCII characters")
     expected = ("Bearer " + token).encode("ascii")
@@ -116,6 +118,7 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
         hosts = request.headers.getlist("host")
         origins = request.headers.getlist("origin")
         auth = request.headers.getlist("authorization")
+        enrolling = request.scope["path"].startswith("/api/v1/enrollment")
         if not _client_allowed(client_address):
             response = _error(403, "client address not allowed")
         elif len(hosts) != 1 or not _host_allowed(hosts[0], loopback_client=loopback_client):
@@ -128,6 +131,12 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
             response = FileResponse(_STATIC / filename, media_type=media_type)
         elif len(auth) != 1 or not secrets.compare_digest(auth[0].encode("latin-1"), expected):
             response = _error(401, "management token required")
+        elif enrolling and request.scope["scheme"] != "https":
+            response = _error(403, "HTTPS required")
+        elif enrolling and request.method == "POST" and not origins:
+            response = _error(403, "origin required")
+        elif enrolling and request.scope["query_string"]:
+            response = _error(422, "unexpected query")
         elif (request.scope["path"].startswith("/api/v1/configurations/") and
               request.method not in {"HEAD", "GET"} and request.scope["scheme"] != "https"):
             response = _error(403, "HTTPS required")
@@ -221,6 +230,8 @@ def create_app(service: DashboardService, token: str) -> FastAPI:
         if len(versions) != 1 or not re.fullmatch(r'"[a-f0-9]{64}"', versions[0]):
             raise HTTPException(status_code=412, detail="stale_revision")
         return versions[0][1:-1]
+
+    enrollment.register(app, service, requested_version, enrollment_networks)
 
     def change(request: Request, response: Response, name, body):
         if request.scope["scheme"] != "https":
@@ -326,5 +337,7 @@ def serve(path: Path, token: str) -> None:
         if not cert or not key:
             raise ValueError("set both SSH_HUB_DASHBOARD_TLS_CERT and SSH_HUB_DASHBOARD_TLS_KEY")
         tls = dict(ssl_certfile=cert, ssl_keyfile=key)
-    app = create_app(DashboardService.from_config(path), token)
+    ranges = os.environ.pop("SSH_HUB_ENROLLMENT_NETWORKS", "")
+    networks = tuple(ipaddress.IPv4Network(s.strip()) for s in ranges.split(",") if s.strip())
+    app = create_app(DashboardService.from_config(path), token, enrollment_networks=networks)
     uvicorn.run(app, host="0.0.0.0", port=8780, workers=1, proxy_headers=False, access_log=False, **tls)

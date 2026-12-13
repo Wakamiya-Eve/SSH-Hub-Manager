@@ -17,10 +17,12 @@ import tomlkit
 from ..backends import BackendError, SessionBackend
 from ..config import ConfigError, parse_config
 from ..config_store import Action, CommitResult, Conflict, Mutation, StaleRevision, commit
+from ..enrollment_pending import pending_records
 from ..gateway.manager import unified_running
 from ..gateway.session_identity import (
     SessionIdentityError, describe_runtime_name, validate_runtime_namespaces,
 )
+from ..key_store import KeyStore
 from ..models import HubConfig, Session
 from ..preflight import preflight_target
 
@@ -209,6 +211,8 @@ class Edit:
             raise LookupError("unknown configuration")
         if table == "sessions":
             return self._retire(doc, config)
+        if table == "targets" and name in pending_records(KeyStore()):
+            raise Conflict("pending_identity")
         field = "target" if table == "targets" else "init_profile"
         if any(getattr(s, field) == name for s in config.sessions.values()):
             raise Conflict("in_use")
@@ -252,11 +256,15 @@ class Edit:
 
     def _target(self, doc, config, body: TargetPatch) -> Mutation:
         target = config.targets[self.name]
+        if self.name in pending_records(KeyStore()):
+            raise Conflict("pending_identity")
         sessions = [s for s in config.sessions.values() if s.target == self.name]
         actions = []
         if body.enabled is None:
             if target.enabled:
                 raise Conflict("disable_first")
+            if target.identity_file and target.identity_file.is_relative_to(KeyStore().root / "identities"):
+                raise Conflict("managed_identity")
             if config.credential_providers[target.credential_provider].kind != "hub_local":
                 raise Conflict("agent_endpoint")
             live = _live(config, self.backend)
@@ -291,6 +299,12 @@ def save(path: Path, expected: str, edit: Edit) -> CommitResult:
         candidate = parse_config(doc.as_string().encode("utf-8"), path)
         target = candidate.targets[edit.name]
         if candidate.credential_providers[target.credential_provider].kind == "hub_local":
+            store = KeyStore()
+            if target.identity_file and target.identity_file.is_relative_to(store.root / "identities"):
+                try:
+                    store.verify_saved(target)
+                except (OSError, ValueError):
+                    raise Conflict("preflight_failed") from None
             if preflight_target(target, candidate).status != "connected":
                 raise Conflict("preflight_failed")
     return commit(path, expected, edit)

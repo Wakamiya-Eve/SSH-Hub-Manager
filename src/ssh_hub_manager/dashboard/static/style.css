@@ -146,3 +146,17 @@ button:disabled { cursor: not-allowed; opacity: .48 }
   #views { display: flex }
   #views button { flex: 1; padding-inline: 4px }
 }
+
+.enrollment .steps { display: flex; list-style: none; padding: 0; gap: 8px; color: var(--muted); font-size: 13px }
+.enrollment .steps li { flex: 1; border-top: 3px solid var(--line); padding: 8px 0 }
+.enrollment .steps [aria-current] { color: var(--blue); border-color: var(--blue); font-weight: 700 }
+.enrollment .endpoint { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 0 16px }
+.enrollment .endpoint label:first-child { grid-column: 1 / -1 }
+.enrollment select, .enrollment .config-fields dd { min-width: 0; overflow-wrap: anywhere }
+.enrollment input:read-only:not([type=checkbox]) { background: #f4f7fb }
+@media (max-width: 600px) {
+  .enrollment .endpoint { display: block }
+  .enrollment .steps { font-size: 12px }
+  .enrollment .config-fields { display: block }
+  .enrollment .config-fields dd { margin: 4px 0 10px }
+}

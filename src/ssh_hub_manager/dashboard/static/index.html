@@ -71,10 +71,14 @@
     <section id="hosts" hidden>
       <div class="line heading">
         <div><h1>主机配置</h1><small>管理 SSH 地址与账号。修改主机会影响所有引用模板，停用仍保留引用。</small></div>
-        <button id="refresh-hosts">刷新主机</button>
+        <div class="actions">
+          <button id="new-host" class="primary" hidden disabled>新增主机</button>
+          <button id="refresh-hosts">刷新主机</button>
+        </div>
       </div>
       <p id="hosts-hint" hidden>主机地址、账号和认证信息仅在 HTTPS 面板提供。</p>
       <p id="hosts-error" role="alert"></p>
+      <div id="pending-hosts" class="actions"></div>
       <section id="hosts-panel" class="panel" hidden>
         <h2>目标主机 <small id="hosts-count" role="status"></small></h2>
         <div class="scroll"><table aria-label="目标主机">

@@ -271,6 +271,8 @@ commands = ["echo hello\necho world", "echo 2"]
         page.click("#hosts-tab")
         if scheme == "http":
             assert page.is_visible("#hosts-hint") and not page.is_visible("#hosts-panel")
+            assert not page.is_visible("#new-host") and not page.locator("#content input[type=password]").count()
+            assert "/static/enrollment.mjs" not in calls
             assert not any("/configurations/targets" in p for p in calls)
         else:
             page.wait_for_selector("#host-rows:has-text('test-default')")
@@ -476,4 +478,82 @@ identity_file = "private-example"
         page.click("#logout")
         assert not page.locator("#host-rows tr").count()
         assert not errors
+        browser.close()
+
+
+def test_enrollment_wizard(configured, monkeypatch):
+    import ipaddress
+    from unittest.mock import AsyncMock
+
+    import asyncssh
+    from ssh_hub_manager.dashboard import enrollment
+    from ssh_hub_manager.enrollment import Result
+
+    path, _, _, hosts = configured
+    monkeypatch.setenv("HOME", str(path.parent))
+    hosts.write_text("")
+    host_key = asyncssh.generate_private_key("ssh-ed25519").convert_to_public()
+    monkeypatch.setattr(asyncssh, "get_server_host_key", AsyncMock(return_value=host_key))
+    calls, errors = [], []
+
+    def install(spec, *, bootstrap, **kwargs):
+        assert spec.name == "lab" and spec.user == "owner"
+        assert bootstrap.get_password() == "disposable"
+        calls.append(spec.mode)
+        return Result(spec.name, stage="save", verified=True, saved=True,
+                      enabled=True, gateway="applied", installation="added",
+                      key_fingerprint=host_key.get_fingerprint())
+
+    monkeypatch.setattr(enrollment, "enroll", install)
+    base = "https://127.0.0.1:8780"
+    token = "browser-only-" + "a" * 32
+    backend = Mock()
+    backend.list_sessions.return_value = []
+    app = create_app(DashboardService(load_config(path), backend), token,
+                     enrollment_networks=[ipaddress.ip_network("192.0.2.0/24")])
+    with TestClient(app, base_url=base, client=("127.0.0.1", 12345)) as http, sync_playwright() as pw:
+        def route(handler):
+            request = handler.request
+            headers = {k: v for k, v in request.headers.items()
+                       if k in ("authorization", "origin", "content-type", "if-match")}
+            res = http.request(request.method, request.url, headers=headers, content=request.post_data_buffer)
+            handler.fulfill(status=res.status_code, headers=dict(res.headers), body=res.content)
+
+        browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE"))
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.set_default_timeout(7000)
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("**/*", route)
+        page.goto(base)
+        page.fill("#token", token)
+        page.click("#login button")
+        page.click("#hosts-tab")
+        page.click("#new-host")
+        page.get_by_label("主机别名").fill("lab")
+        page.get_by_label("主机 IPv4 地址").fill("192.0.2.11")
+        page.get_by_label("SSH 用户").fill("owner")
+        page.get_by_text("读取主机指纹", exact=True).click()
+        page.get_by_label("独立核实的 SHA256 指纹").fill("wrong")
+        page.get_by_text("确认指纹", exact=True).click()
+        page.wait_for_selector("#content [role=alert]:has-text('指纹不一致')")
+        assert not page.locator("#content input[type=password]").count() and not calls
+        page.get_by_label("独立核实的 SHA256 指纹").fill(host_key.get_fingerprint())
+        page.get_by_text("确认指纹", exact=True).click()
+        page.get_by_label("临时登录密码").fill("-----BEGIN OPENSSH PRIVATE KEY-----")
+        page.get_by_text("安装并验证", exact=True).click()
+        page.wait_for_selector("#content [role=alert]:has-text('请勿粘贴私钥')")
+        assert not calls and not page.get_by_label("临时登录密码").input_value()
+        page.get_by_label("临时登录密码").fill("not-sent")
+        page.get_by_label("临时登录方式").select_option("local_key")
+        page.wait_for_selector("#content select:has-text('没有可用')")
+        assert not page.locator("#content input[type=password]").count()
+        page.get_by_label("临时登录方式").select_option("password")
+        assert not page.get_by_label("临时登录密码").input_value()
+        page.get_by_label("临时登录密码").fill("disposable")
+        page.get_by_text("安装并验证", exact=True).click()
+        page.wait_for_selector("#content:has-text('主机已保存')")
+        assert page.evaluate("document.querySelector('dialog').scrollWidth <= document.querySelector('dialog').clientWidth")
+        assert not page.locator("#content input[type=password]").count()
+        assert not page.evaluate("localStorage.length + sessionStorage.length")
+        assert calls == ["initialize"] and not errors
         browser.close()

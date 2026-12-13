@@ -1,6 +1,6 @@
 # SH18 · 纳管接口与模块契约
 
-[功能与验收](SH18_ENROLLMENT.md) · [SH17 配置和 Gateway](SH17_INTERFACES_AS_BUILT.md) · [旧契约](https://github.com/Wakamiya-Eve/SSH-Hub-Manager/blob/dc7950e531c91de8898d9fe387d0aba92201d18f/docs/SH18_INTERFACES.md)。下表 HTTPS 接口待 03 实现，已交付的本机接口见末节。取消把临时私钥直接保存为长期身份的 reuse 模式。
+[功能与验收](SH18_ENROLLMENT.md) · [SH17 配置和 Gateway](SH17_INTERFACES_AS_BUILT.md) · [旧契约](https://github.com/Wakamiya-Eve/SSH-Hub-Manager/blob/dc7950e531c91de8898d9fe387d0aba92201d18f/docs/SH18_INTERFACES.md)。下表为 03 实际 HTTPS 接口，ID 和摘要简写。取消把临时私钥直接保存为长期身份的 reuse 模式。
 
 ## 本地存储
 
@@ -17,28 +17,31 @@
 
 ## HTTPS 接口
 
-路径相对 `/api/v1`，继承 SH17 来源、同源、Bearer 和 no-store。正文解析前拦截 HTTP，HTTP 页面不生成密码框。禁正文日志和持久化缓存，拒绝未知字段、任意路径、私钥内容及脚本。
+路径相对 `/api/v1`，继承 SH17 来源、同源、Bearer 和 no-store。正文解析前拦截 HTTP，HTTP 页面不生成临时 SSH 密码框。POST 要求同源 Origin，禁止 URL 查询参数。禁正文日志和持久化缓存，拒绝未知字段、任意路径、私钥内容及脚本。
 
 | 方法与路径 | 输入 | 成功响应 |
 |---|---|---|
 | GET /enrollment/keys | 无 | 200 `[{"key_id":"b1","algorithm":"ssh-ed25519","fingerprint":"SHA256:…"}]` |
-| POST /enrollment/probes | `{"host":"lab.example","port":22}` | 200 `{"probe_id":"p1","algorithm":"ssh-ed25519","fingerprint":"SHA256:…","trust":"unknown","expires_in":300}` |
-| GET /enrollment/targets/{name} | 已有 Target 名 | 200 `{"state":"ready","key_fingerprint":"SHA256:…","last_check":"connected"}` |
+| POST /enrollment/probes | `{"host":"192.168.7.13","port":22}` | 200 `{"probe_id":"p1","algorithm":"ssh-ed25519","fingerprint":"SHA256:…","trust":"unknown","expires_in":300}` |
+| POST /enrollment/confirmations | `{"host":"192.168.7.13","port":22,"probe_id":"p1","expected_fingerprint":"SHA256:…"}` | 200 `{"probe_id":"p2"}`，单次提交凭据 |
+| GET /enrollment/targets | 无 | 200 下行状态数组及 ETag，含未发布的待办和本操作者运行中的新主机 |
+| GET /enrollment/targets/{name} | 主机名 | 200 `{"name":"gpu13","managed":true,"state":"ready","key_fingerprint":"SHA256:…","last_check":"connected","job_id":null,"pending":null}` |
 | POST /enrollments | 下例，除 verify 外带配置 If-Match | 202 `{"job_id":"j1","state":"queued"}` |
 | GET /enrollments/{job_id} | 无正文 | 200 下例任务快照，仅原操作者可查 |
 
 ```json
 {
   "mode":"initialize","target_kind":"existing","name":"gpu13",
-  "host":"lab.example","port":22,"user":"ops","connect_timeout":8,
-  "probe_id":"p1","expected_fingerprint":"SHA256:…",
+  "host":"192.168.7.13","port":22,"user":"ops","connect_timeout":8,
+  "probe_id":"p2","expected_fingerprint":"SHA256:…",
   "bootstrap":{"type":"local_key","key_id":"b1"}
 }
 ```
 
+- 新增独立确认步骤，先用 p1 换 p2，确认成功后网页才生成凭据输入控件。p1 不能提交任务，p2 沿用原 300 秒期限。探测地址限 `SSH_HUB_ENROLLMENT_NETWORKS` 中以逗号分隔的 IPv4 CIDR，未设置时禁止网页探测。verify 仅使用已保存的本地主机身份。
 - initialize 和 repair 要求 bootstrap 严格二选一，另一种为 `{"type":"password","password":"一次性输入"}`。禁止混填、自动切换方式及 Agent 回退。repair 仅限 existing 且额外要求 `confirm_repair:true`。resume 复验待办项目密钥，不接收 bootstrap。verify 仅传 `{"mode":"verify","name":"gpu13"}`，测试已保存身份，不写配置。
 - 除 verify 外须明确 new 或 existing，目标名沿用 SH17 规则，端口 1–65535，超时 1–120 秒，默认 8。探测和连接限定管理员批准范围。trust 取 known、unknown、mismatch。探测绑定操作者、地址、端口和实际主机公钥，300 秒内单次使用。重新连接再次比对已独立核实的主机公钥。
-- 主机 state 取 uninitialized、external、initializing、pending、ready、auth_failed。last_check 可空或 connected、unreachable、trust_mismatch、auth_failed、key_missing。查询不发起登录。网络不可达不清除 ready，指纹冲突阻止自动操作。
+- 主机 state 取 uninitialized、external、initializing、pending、ready、auth_failed。last_check 可空或 connected、unreachable、trust_mismatch、auth_failed、key_missing。查询不发起登录。pending 非空时包含 host、port、user、target_kind、connect_timeout、installation，供核对后重新探测。网络不可达不清除 ready，指纹冲突阻止自动操作。
 
 ```json
 {
@@ -51,13 +54,13 @@
 ```
 
 - 任务 state 取 queued、running、succeeded、failed，stage 取 trust、bootstrap、key、install、verify、save。installation 取 not_attempted、unchanged、added、unknown。key_id 仅指项目密钥。未产生的标识、指纹、版本、enabled 及 gateway 为 null。gateway 沿用 SH17 的 applied、partial、unconfirmed。verify 成功仍为 saved=false。
-- 受理前沿用 SH17 HTTP 错误，过期探测或重复任务 409。受理后 error 取 trust_mismatch、key_invalid、auth_failed、install_failed、verify_failed、config_conflict、store_failed、timeout 或 null。禁止透传 SSH 输出及异常详情。
-- 单进程内存任务，按别名和目标账户端点互斥，随机 ID，终态保留 10 分钟，过期或重启返回 404。重新读取目标与待办，重新核验指纹后续办。密码只交本次函数，提交后清空输入，终态和超时释放引用，不进入状态对象、日志、浏览器存储或进程参数。
+- 受理前沿用 SH17 HTTP 错误，未批准地址 403，过期探测或重复任务 409，版本缺失 428、过期 412，探测超时 503。受理后 error 取 trust_mismatch、key_invalid、auth_failed、install_failed、verify_failed、config_conflict、store_failed、timeout、unreachable 或 null。禁止透传 SSH 输出及异常详情。
+- 单操作者面板以 Bearer 和直连来源 IP 绑定任务。单进程最多 4 个并发任务，按别名和目标账户端点互斥，随机 ID，终态和最近测试保留 10 分钟，过期或重启返回 404。重新读取目标与待办，重新核验指纹后续办。密码只交本次函数，提交后清空输入，终态和超时释放引用，不进入状态对象、日志、浏览器存储或进程参数。
 
 ## 共用模块与提交边界
 
 ```python
-# enrollment.py · SH18-02 同步工作函数，供 CLI 与后续 Dashboard 工作线程调用
+# enrollment.py · SH18-02 同步工作函数，供 CLI 与 Dashboard 工作线程调用
 def enroll(spec: EnrollmentSpec, *, config_path: Path, expected_revision: str | None,
            bootstrap: Bootstrap | None, report: Callable[[Progress], None] = ...,
            pin: HostPin | None = None, store: KeyStore | None = None) -> Result: ...
@@ -90,6 +93,8 @@ class KeyStore:
 # enrollment.py
 class Probes:
     async def probe(self, config: HubConfig, host: str, port: int, *, actor: str) -> Probe: ...
+    def approve(self, config: HubConfig, probe_id: str, *, actor: str, host: str,
+                port: int, expected_fingerprint: str) -> str: ...  # 03 网页专用
     def confirm(self, config: HubConfig, probe_id: str, *, actor: str, host: str,
                 port: int, expected_fingerprint: str) -> HostPin: ...
 def verify(config: HubConfig, target: Target, store: KeyStore) -> bool: ...
