@@ -1,6 +1,6 @@
 # SH17 · 配置接口与模块实录
 
-[功能与验收](SH17_CONFIGURATION_AS_BUILT.md) · [开发前契约](https://github.com/Wakamiya-Eve/SSH-Hub-Manager/blob/dc7950e531c91de8898d9fe387d0aba92201d18f/docs/SH17_INTERFACES.md) · 代码基线 `0337c64`
+[功能与验收](SH17_CONFIGURATION_AS_BUILT.md) · [开发前契约](https://github.com/Wakamiya-Eve/SSH-Hub-Manager/blob/dc7950e531c91de8898d9fe387d0aba92201d18f/docs/SH17_INTERFACES.md) · SH17-01～05 基线 `0337c64`，末节补充 SH17-06
 
 ## HTTP 读写
 
@@ -57,3 +57,9 @@ def save(path: Path, expected: str, edit: Edit) -> CommitResult: ...
 - **路由与存储**　hub.mjs 持版本头，app.mjs 和 editor.mjs 管理确认及草稿。app.py、schemas.py 校验后调用 save。目标预检在锁外。commit 持 .lock 排他锁，复核版本、引用与实例，tomlkit 修改文档，临时文件经 load_config 和 validate_runtime_namespaces 校验，再备份、同步、原子替换并重读正式路径。
 - **创建与部署**　`_allocate_port(config, requested: int | None) -> int` 检查全部模板和地址。与原计划相比，仅占用冲突跳到下一端口，地址不可用时直接失败，避免在失效网卡上反复尝试。Gateway、CLI 和 Dashboard 在配置共享锁内重读后创建，阻塞附着前释放。常驻 Gateway 复用下游前重查策略。部署筛选要求模板和目标启用且有端口。
 - **实例与归档**　`record_policy(name: str, logging: bool, tap_id: str | None) -> None` 在创建锁内记录策略。原计划的三字段归档映射简化为 TOML `[retired_sessions]` 下的 `模板名 = "目标名"`，前缀由模板名重算。仅日志列表调用 `describe_runtime_name(config, runtime_name, archive=True) -> (模板名或 None, 引用)`。退役名与动态哈希前缀禁止复用，原日志读取路径和 log_id 保持不变。
+
+## SH17-06 · 主机与模板分离
+
+主机页单独使用 targets 的 GET、PATCH 和 DELETE。模板页使用 sessions 与 init-profiles，新增模板时才需要主机列表。has_identity 表示 identity_file 非空，hub_local 引用出站私钥，forwarded_agent 可引用公钥选择器。页面不推断文件存在或已完成认证。used_by 含停用引用，非空时禁删，服务端再次检查。
+
+`PATCH /sessions/lab-dev` 独占正文 `{"rename_to":"lab-work"}`，沿用 HTTPS、If-Match 与名称校验。成功 200、更新 ETag，示例 `{"name":"lab-work","actions":[{"session":"lab-dev","action":"disable","listen_port":2203}]}`。无监听时 actions 为空。SessionPatch 在同一配置锁内检查停用、旧名和新名下的存活实例、命名空间及原监听。有端口时另查新旧两个 unit 状态。原子移动模板并登记旧名。冲突返回 409，非法组合返回 422，无法核实服务状态返回 503。管理员待办仅作提示。

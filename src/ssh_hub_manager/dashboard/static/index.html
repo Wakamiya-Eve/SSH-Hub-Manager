@@ -25,7 +25,8 @@
     </form>
     <nav id="views" aria-label="面板视图" hidden>
       <button id="overview-tab" aria-controls="dashboard" aria-pressed="true">会话概览</button>
-      <button id="config-tab" aria-controls="configurations" aria-pressed="false">连接配置</button>
+      <button id="hosts-tab" aria-controls="hosts" aria-pressed="false">主机配置</button>
+      <button id="config-tab" aria-controls="configurations" aria-pressed="false">模板配置</button>
     </nav>
     <section id="dashboard" hidden>
       <div class="line heading">
@@ -44,35 +45,50 @@
       <section class="panel">
         <h2>保活会话 <small>包含当前无人连接的终端</small></h2>
         <div class="scroll"><table aria-label="保活会话">
-          <thead><tr><th>目标 / 配置</th><th>Session ID</th><th>客户端</th><th>日志配置</th><th>操作</th></tr></thead>
+          <thead><tr><th>主机 / 模板</th><th>Session ID</th><th>客户端</th><th>日志配置</th><th>操作</th></tr></thead>
           <tbody id="sessions"></tbody>
         </table></div>
       </section>
       <section class="panel">
         <h2>客户端 Attach <small>按会话汇总</small></h2>
         <div class="scroll"><table aria-label="已连接客户端">
-          <thead><tr><th>目标 / 配置</th><th>Session ID</th><th>已连接客户端</th></tr></thead>
+          <thead><tr><th>主机 / 模板</th><th>Session ID</th><th>已连接客户端</th></tr></thead>
           <tbody id="attached"></tbody>
         </table></div>
       </section>
       <section class="panel">
         <div class="line log-head">
           <h2>归档日志 <small id="logs-updated">含已关闭的会话</small></h2>
-          <input type="search" id="filter" placeholder="搜索目标、Session ID 或文件名" aria-label="筛选归档日志">
+          <input type="search" id="filter" placeholder="搜索主机、模板、Session ID 或文件名" aria-label="筛选归档日志">
         </div>
         <p id="logs-error" role="alert"></p>
         <div class="scroll"><table aria-label="归档日志">
-          <thead><tr><th>归档时间（本地）</th><th>目标 / 配置</th><th>Session ID</th><th>大小</th><th>操作</th></tr></thead>
+          <thead><tr><th>归档时间（本地）</th><th>主机 / 模板</th><th>Session ID</th><th>大小</th><th>操作</th></tr></thead>
           <tbody id="logs"></tbody>
+        </table></div>
+      </section>
+    </section>
+    <section id="hosts" hidden>
+      <div class="line heading">
+        <div><h1>主机配置</h1><small>管理 SSH 地址与账号。修改主机会影响所有引用模板，停用仍保留引用。</small></div>
+        <button id="refresh-hosts">刷新主机</button>
+      </div>
+      <p id="hosts-hint" hidden>主机地址、账号和认证信息仅在 HTTPS 面板提供。</p>
+      <p id="hosts-error" role="alert"></p>
+      <section id="hosts-panel" class="panel" hidden>
+        <h2>目标主机 <small id="hosts-count" role="status"></small></h2>
+        <div class="scroll"><table aria-label="目标主机">
+          <thead><tr><th>主机 / 状态</th><th>SSH 地址 / 用户</th><th>认证方式</th><th>引用模板</th><th>操作</th></tr></thead>
+          <tbody id="host-rows"></tbody>
         </table></div>
       </section>
     </section>
     <section id="configurations" hidden>
       <div class="line heading">
-        <div><h1>连接配置</h1><small>展示配置文件中的启动策略，不检测主机或端口是否在线。</small></div>
+        <div><h1>模板配置</h1><small>管理主机引用、初始化与 Gateway 端口。「可创建」表示允许创建终端，未检测 Gateway 是否在线。</small></div>
         <div class="actions">
           <button id="new-template" class="primary" hidden>新增模板</button>
-          <button id="resources" hidden>目标与初始化配置</button>
+          <button id="resources" hidden>初始化配置</button>
           <button id="refresh-config">刷新配置</button>
         </div>
       </div>
@@ -81,7 +97,7 @@
       <section class="panel">
         <h2>连接模板 <small id="config-count" role="status"></small></h2>
         <div class="scroll"><table aria-label="连接模板">
-          <thead><tr><th>模板 / 后端</th><th>目标</th><th>监听端口</th><th>初始化配置</th><th>面板创建资格</th><th>操作</th></tr></thead>
+          <thead><tr><th>模板 / 后端</th><th>关联主机</th><th>Gateway 端口</th><th>初始化配置</th><th>面板创建资格</th><th>操作</th></tr></thead>
           <tbody id="templates"></tbody>
         </table></div>
       </section>

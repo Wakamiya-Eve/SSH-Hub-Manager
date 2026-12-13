@@ -119,7 +119,7 @@ async function submitAction(send, display) {
       byId('dismiss').disabled = false
       byId('dismiss').focus()
       refreshAll()
-      if (!byId('configurations').hidden) state.refreshConfigurations()
+      refreshSettings()
     }
   }
 }
@@ -133,7 +133,7 @@ function actionBar(confirm, style) {
 
 const secure = location.protocol === 'https:'
 const statusLabel = enabled => enabled ? '启用' : '停用'
-const reasons = { target_disabled: '目标已禁用', unsupported_backend: '后端不支持',
+const reasons = { target_disabled: '主机已停用', unsupported_backend: '后端不支持',
   requires_forwarded_agent: '需要客户端转发 SSH Agent', session_disabled: '模板已停用' }
 
 function renderConfigurations({ data, etag }) {
@@ -163,7 +163,7 @@ function initialization(profile) {
     nodes.push(element('p', '无 InitProfile。使用目标默认交互 Shell，Hub 不添加初始化步骤。目标自身的启动脚本仍可能执行。'))
     return nodes
   }
-  nodes.push(fields([['Profile', profile.name], ['引用模板', profile.used_by.join('、')]]),
+  nodes.push(fields([['Profile', profile.name], ['引用模板', profile.used_by.join('、') || '无']]),
     element('p', '启动交互 Bash，先加载可读的 ~/.bashrc，再依次切换目录、导出变量和执行命令。'),
     fields([['工作目录', profile.cwd ?? '不切换目录']]))
   const variables = Object.entries(profile.environment)
@@ -191,40 +191,95 @@ function confirmDelete(resource, label, name, etag) {
     showDetail('已删除' + label, element('code', name), ...notes)
   }))
   const policy = resource === 'sessions'
-    ? '请先停用模板或目标、关闭全部关联终端并停止监听。删除后模板名永久保留给归档。'
+    ? '请先停用模板或主机、关闭全部关联终端并停止监听。删除后模板名永久保留给归档。'
     : '只有不被任何模板引用时才能删除。'
   showDetail('删除' + label, element('code', name), element('p', policy, 'warning'),
     element('p', '保留密钥、主机指纹和历史日志。'), actionBar(confirm, 'danger'))
 }
 
+function identityReference(host) {
+  if (host.provider_kind === 'forwarded_agent') {
+    return host.has_identity ? '已填写公钥选择器路径' : '由客户端 Agent 选择密钥'
+  }
+  return host.has_identity ? '已填写私钥路径' : '未填写私钥路径'
+}
+
+function incomplete(host) {
+  return [host.host, host.user].some(value =>
+    ['change_me', 'replace_with_host_or_ip', 'replace_with_user', 'todo'].includes(value.toLowerCase()))
+}
+
+function resourceActions(resource, label, item, etag, inspect) {
+  const group = element('div')
+  const actions = element('div', null, 'actions')
+  const remove = button('删除' + label, () => confirmDelete(resource, label, item.name, etag))
+  remove.disabled = item.used_by.length > 0
+  remove.className = 'destructive'
+  actions.append(inspect, remove)
+  group.append(actions)
+  if (remove.disabled) group.append(element('small', '仍有 ' + item.used_by.length + ' 个模板引用，无法删除'))
+  return group
+}
+
+function renderHosts({ data, etag }) {
+  byId('hosts-error').textContent = ''
+  byId('hosts-count').textContent = `共 ${data.length} 台 · ${clock()} 读取`
+  table('host-rows', data, host => {
+    const name = element('strong', host.name)
+    name.append(element('small', statusLabel(host.enabled) + (incomplete(host) ? ' · 待补全' : '')))
+    const endpoint = element('span', incomplete(host) ? '地址或账号待补全' :
+      (host.host.includes(':') ? '[' + host.host + ']' : host.host) + ':' + host.port)
+    endpoint.append(element('small', incomplete(host) ? 'SSH 端口 ' + host.port : host.user))
+    const auth = element('span', host.provider_kind === 'forwarded_agent' ? '转发 Agent' : 'Hub 本地密钥')
+    auth.append(element('small', identityReference(host)))
+    return [name, endpoint, auth, host.used_by.join('、') || '无',
+      resourceActions('targets', '主机', host, etag, button('查看详情', () => configurationDialog(host.name, etag, true)))]
+  }, '当前没有目标主机')
+}
+
+function showHost(host, etag) {
+  const actions = element('div', null, 'actions')
+  actions.append(button('编辑主机', () => openEditor('target', { target: host }, etag)))
+  const note = incomplete(host) ? '地址或账号仍为占位值，请在启用前补全。' : ''
+  showDetail(host.name, actions, element('h3', 'SSH 连接'),
+    fields([['主机状态', statusLabel(host.enabled)], ['主机地址', host.host], ['SSH 用户', host.user],
+      ['SSH 端口', host.port], ['连接超时', host.connect_timeout + ' 秒'],
+      ['引用模板', host.used_by.join('、') || '无']]),
+    element('h3', '认证与信任'),
+    fields([['认证方式', host.credential_provider === host.provider_kind ? host.provider_kind :
+      host.credential_provider + ' · ' + host.provider_kind], ['身份文件引用', identityReference(host)],
+      ['主机指纹校验', host.known_hosts_source === 'target' ? '严格 · 主机配置' : '严格 · 全局配置']]),
+    element('small', note + '此页仅读取配置，未检查文件是否存在或能否登录。面板不提供密钥编辑。'))
+}
+
 async function resourceDialog(creating = false) {
   const state = current
   const loading = element('p', '正在读取配置…')
-  showDetail(creating ? '新增模板' : '目标与初始化配置', loading)
+  showDetail(creating ? '新增模板' : '初始化配置', loading)
   try {
-    const [targets, profiles] = await Promise.all([state.api.targets(), state.api.profiles()])
+    const [profiles, targets] = await Promise.all([state.api.profiles(), creating ? state.api.targets() : null])
     if (current !== state || !dialog.open || !loading.isConnected) return
-    if (targets.etag !== profiles.etag) throw Error('配置已变化，请重新打开。')
     if (creating) {
+      if (targets.etag !== profiles.etag) throw Error('配置已变化，请重新打开。')
       if (!targets.data.length) {
-        loading.textContent = '尚无可复用的目标，请先在 Hub 纳管主机。'
+        loading.textContent = '尚无可复用的主机，请先在 Hub 纳管主机。'
         return
       }
       return openEditor('template', { targets: targets.data, profiles: profiles.data }, targets.etag)
     }
-    const content = element('div')
-    for (const [resource, label, result] of [['targets', '目标', targets], ['init-profiles', '初始化配置', profiles]]) {
-      content.append(element('h3', label))
-      if (!result.data.length) content.append(element('p', '暂无' + label))
-      for (const item of result.data) {
-        const row = element('div', null, 'line')
-        const remove = button('删除' + label, () => confirmDelete(resource, label, item.name, result.etag))
-        remove.disabled = item.used_by.length > 0
-        row.append(element('code', item.name), element('small', '引用模板：' + (item.used_by.join('、') || '无')), remove)
-        content.append(row)
-      }
+    const list = element('div')
+    list.append(element('small', '在模板详情中编辑或复制初始化配置。解除所有模板引用后才能删除。'))
+    if (!profiles.data.length) list.append(element('p', '暂无初始化配置'))
+    for (const item of profiles.data) {
+      const row = element('div', null, 'line resource')
+      const label = element('strong', item.name)
+      label.append(element('small', '引用模板 · ' + (item.used_by.join('、') || '无')))
+      const inspect = button('查看详情', () => showDetail(item.name, button('返回列表', () => resourceDialog()),
+        ...initialization(item)))
+      row.append(label, resourceActions('init-profiles', '初始化配置', item, profiles.etag, inspect))
+      list.append(row)
     }
-    loading.replaceWith(content)
+    loading.replaceWith(list)
   } catch (error) {
     if (current === state && loading.isConnected) loading.textContent = error.status ? errorMessage(error) : error.message
   }
@@ -232,11 +287,12 @@ async function resourceDialog(creating = false) {
 
 async function openEditor(kind, detail, etag) {
   const state = current
-  const name = detail.session?.name
+  const hostEdit = kind === 'target'
+  const name = hostEdit ? detail.target.name : detail.session?.name
   const loading = element('p', '正在准备编辑器…')
-  const titles = { session: '编辑模板', target: '编辑目标', profile: '编辑初始化' }
-  showDetail(name ? titles[kind] + ' · ' + name : '新增模板', loading)
-  const back = () => name ? configurationDialog(name, etag) : dialog.close()
+  const titles = { session: '编辑模板', target: '编辑主机', profile: '编辑初始化' }
+  showDetail(kind === 'template' ? '新增模板' : titles[kind] + ' · ' + name, loading)
+  const back = () => kind === 'template' ? dialog.close() : configurationDialog(name, etag, hostEdit)
   let profiles = detail.profiles ?? []
   if (kind === 'session') {
     try {
@@ -259,17 +315,28 @@ async function openEditor(kind, detail, etag) {
         ? await state.api.createTemplate(etag, fields)
         : await state.api.edit(resource, key, etag, fields)
       if (state !== current) return
-      state.refreshConfigurations()
+      refreshSettings()
       const tasks = element('ol')
       const verbs = { enable: '启用', disable: '停用', restart: '重启', verify: '核对监听' }
       for (const item of result.data.actions) {
         const unit = 'ssh-hub-channel-gateway-dtach@' + item.session + '.service'
         tasks.append(element('li', verbs[item.action] + ' · ' + unit + ' · 端口 ' + item.listen_port))
       }
+      const savedName = resource === 'init-profiles' ? name : result.data.name
+      const notes = []
+      if (fields.rename_to) notes.push(element('p', name + ' → ' + savedName + '。历史日志保留旧名。'))
+      if (kind === 'session' && (fields.rename_to || 'listen_port' in fields)) {
+        const port = fields.listen_port ?? detail.session.listen_port
+        if (port != null) {
+          notes.push(element('p', '面板未切换监听。启用主机和模板后，请由管理员启动服务并核对所有监听地址。'),
+            copyable('systemctl enable --now ssh-hub-channel-gateway-dtach@' + savedName + '.service', '启动命令'),
+            copyable('ss -ltnp "sport = :' + port + '"', '监听检查命令'))
+        }
+      }
       const message = tasks.childElementCount ? '管理员待办，面板未执行服务操作。' :
         '已保存配置，现有终端不受影响。'
-      showDetail('配置已保存', element('p', message), tasks,
-        button('重新查看详情', () => configurationDialog(name ?? key, result.etag)))
+      showDetail('配置已保存', ...notes, element('p', message), tasks,
+        button('重新查看详情', () => configurationDialog(savedName, result.etag, hostEdit)))
     } catch (error) {
       if (current !== state) return
       const message = error.status ? errorMessage(error) : '未能确认保存结果，请先重新读取，避免重复提交。'
@@ -293,40 +360,33 @@ async function openEditor(kind, detail, etag) {
   dialog.scrollTop = 0
 }
 
-async function configurationDialog(name, version) {
+async function configurationDialog(name, version, host = false) {
   const state = current
   const loading = element('p', '正在读取配置…')
   showDetail(name, loading)
   try {
-    const { data, etag } = await state.api.configuration(name)
+    const { data, etag } = await (host ? state.api.target(name) : state.api.configuration(name))
     if (state !== current || !dialog.open || !loading.isConnected) return
     if (version !== etag) {
-      loading.textContent = '配置文件已更改。请返回刷新后的列表，重新选择模板。'
-      state.refreshConfigurations()
+      loading.textContent = '配置文件已更改。请返回刷新后的列表，重新选择。'
+      refreshSettings()
       return
     }
+    if (host) return showHost(data, etag)
     const { session, target, profile, listen_hosts } = data
     const edits = element('div', null, 'actions')
     edits.append(button('编辑模板', () => openEditor('session', data, etag)),
-      button('编辑目标', () => openEditor('target', data, etag)),
       button('编辑初始化', () => openEditor('profile', data, etag)))
     const remove = button('删除模板', () => confirmDelete('sessions', '模板', name, etag))
     remove.className = 'destructive'
     remove.disabled = session.enabled && target.enabled
-    remove.title = '请先停用模板或目标，关闭终端并停止监听'
+    remove.title = '请先停用模板或主机，关闭终端并停止监听'
     edits.append(remove)
     showDetail(session.name, edits,
       element('small', '当前文件中的启动配置。恢复已有终端时不会重新初始化。'),
-      element('h3', '目标与连接'),
+      element('h3', '模板与 Gateway'),
       fields([
-        ['目标', target.name + ' · ' + statusLabel(target.enabled)],
-        ['主机', target.host], ['SSH 用户', target.user], ['SSH 端口', target.port],
-        ['认证方式', target.credential_provider === target.provider_kind ? target.provider_kind :
-          target.credential_provider + ' · ' + target.provider_kind],
-        ['指定身份文件', target.has_identity ? '已配置' : '未配置'],
-        ['共用目标的模板', target.used_by.join('、')],
-        ['连接超时', target.connect_timeout + ' 秒'],
-        ['主机指纹校验', target.known_hosts_source === 'target' ? '严格 · 目标配置' : '严格 · 全局配置'],
+        ['关联主机', target.name + ' · ' + statusLabel(target.enabled)],
         ['Gateway 监听地址', listen_hosts.join('、')], ['监听端口', session.listen_port ?? '未设置'],
         ['模板 / 后端', statusLabel(session.enabled) + ' · ' + session.backend],
         ['终端日志', statusLabel(session.logging)],
@@ -336,34 +396,38 @@ async function configurationDialog(name, version) {
   }
 }
 
-function switchView(config) {
-  byId('dashboard').hidden = config
-  byId('configurations').hidden = !config
-  byId('config-tab').setAttribute('aria-pressed', String(config))
-  byId('overview-tab').setAttribute('aria-pressed', String(!config))
-  if (config) {
-    byId('https-hint').hidden = secure
-    byId('config-count').textContent = '正在读取…'
-    current.refreshConfigurations()
-  } else {
-    byId('templates').replaceChildren()
-    byId('config-error').textContent = ''
-    refreshAll()
+function refreshSettings() {
+  if (!byId('configurations').hidden) current.refreshConfigurations()
+  if (secure && !byId('hosts').hidden) current.refreshHosts()
+}
+
+function switchView(view) {
+  for (const [tab, id] of [['overview-tab', 'dashboard'], ['hosts-tab', 'hosts'], ['config-tab', 'configurations']]) {
+    byId(id).hidden = id !== view
+    byId(tab).setAttribute('aria-pressed', String(id === view))
   }
+  for (const id of ['templates', 'host-rows', 'config-error', 'hosts-error', 'config-count', 'hosts-count']) {
+    byId(id).replaceChildren()
+  }
+  if (view === 'dashboard') return refreshAll()
+  byId('https-hint').hidden = byId('hosts-hint').hidden = secure
+  byId('hosts-panel').hidden = byId('refresh-hosts').hidden = !secure
+  byId(view === 'hosts' ? 'hosts-count' : 'config-count').textContent = '正在读取…'
+  refreshSettings()
 }
 
 async function createDialog() {
   const state = current
-  const loading = element('p', '正在读取连接配置…')
+  const loading = element('p', '正在读取连接模板…')
   showDetail('创建连接', loading)
   try {
     const templates = await state.api.configuredSessions()
     if (state !== current || !dialog.open || !loading.isConnected) return
     if (!templates.length) {
-      loading.textContent = '当前没有连接配置。'
+      loading.textContent = '当前没有连接模板。'
       return
     }
-    const label = element('label', '选择连接配置')
+    const label = element('label', '选择连接模板')
     const select = element('select')
     label.htmlFor = select.id = 'template'
     const details = element('p')
@@ -542,8 +606,16 @@ function login(token) {
     byId('config-count').textContent = '读取失败'
     byId('config-error').textContent = errorMessage(error)
   })
+  state.refreshHosts = refresher(api.targets, result => {
+    if (current === state && !byId('hosts').hidden) renderHosts(result)
+  }, error => {
+    if (current !== state || byId('hosts').hidden) return
+    byId('host-rows').replaceChildren()
+    byId('hosts-count').textContent = '读取失败'
+    byId('hosts-error').textContent = errorMessage(error)
+  })
   byId('logout').hidden = byId('views').hidden = false
-  switchView(false)
+  switchView('dashboard')
   state.timer = setInterval(() => {
     if (current === state && !document.hidden && !byId('dashboard').hidden) state.refreshSessions(false)
   }, 3000)
@@ -559,14 +631,14 @@ function logout(message = '') {
   dialog.close()
   content.replaceChildren()
   for (const id of ['sessions', 'attached', 'logs', 'sessions-error', 'logs-error', 'notice',
-                    'config-error', 'config-count', 'templates', 'title']) {
+                    'config-error', 'config-count', 'templates', 'hosts-error', 'hosts-count', 'host-rows', 'title']) {
     byId(id).replaceChildren()
   }
   for (const id of ['total', 'clients', 'files']) byId(id).textContent = '—'
   byId('updated').textContent = '正在获取会话…'
   byId('logs-updated').textContent = '含已关闭的会话'
   byId('filter').value = byId('token').value = ''
-  byId('views').hidden = byId('configurations').hidden = true
+  byId('views').hidden = byId('configurations').hidden = byId('hosts').hidden = true
   byId('dashboard').hidden = byId('logout').hidden = true
   byId('login').hidden = false
   byId('login-error').textContent = message
@@ -580,8 +652,10 @@ byId('login').addEventListener('submit', event => {
   if (token && !current) login(token)
 })
 byId('logout').addEventListener('click', () => logout())
-byId('config-tab').addEventListener('click', () => switchView(true))
-byId('overview-tab').addEventListener('click', () => switchView(false))
+byId('hosts-tab').addEventListener('click', () => switchView('hosts'))
+byId('refresh-hosts').addEventListener('click', () => current.refreshHosts())
+byId('config-tab').addEventListener('click', () => switchView('configurations'))
+byId('overview-tab').addEventListener('click', () => switchView('dashboard'))
 byId('new-template').hidden = !secure
 byId('new-template').addEventListener('click', () => resourceDialog(true))
 byId('resources').hidden = !secure

@@ -53,7 +53,12 @@ def _allocate_port(config: HubConfig, requested: int | None) -> int:
 def _require_stopped(config: HubConfig, session: Session) -> None:
     if session.listen_port is None:
         return
-    unit = f"ssh-hub-channel-gateway-dtach@{session.name}.service"
+    _require_inactive_unit(session.name)
+    _port_free(config, session.listen_port)
+
+
+def _require_inactive_unit(name: str) -> None:
+    unit = f"ssh-hub-channel-gateway-dtach@{name}.service"
     try:
         result = subprocess.run(
             ["systemctl", "show", "--property=ActiveState", "--value", unit],
@@ -65,7 +70,6 @@ def _require_stopped(config: HubConfig, session: Session) -> None:
         raise OSError("cannot inspect gateway")
     if result.stdout.strip() not in {"inactive", "failed"}:
         raise Conflict("gateway_running")
-    _port_free(config, session.listen_port)
 
 
 def _profile(doc, name: str, body: ProfileFields) -> None:
@@ -144,13 +148,7 @@ class Edit:
             raise ConfigError("unknown profile")
         port = _allocate_port(config, body.listen_port)
         session = Session(**body.model_dump(exclude={"listen_port"}), backend="dtach", listen_port=port)
-        candidate = replace(config, sessions={**config.sessions, self.name: session})
-        try:
-            validate_runtime_namespaces(candidate)
-        except SessionIdentityError as exc:
-            raise Conflict("name_reserved") from exc
-        # An orphan from an out-of-band TOML edit must never become this template's shell.
-        live = _live(candidate, self.backend)
+        live = self._check_namespace(config, session)
         if self.name in live:
             raise Conflict("live_runtime")
         if "sessions" not in doc:
@@ -163,35 +161,57 @@ class Edit:
         actions = tuple(_actions(session, True, live)) if active else ()
         return Mutation(self.name, actions, created=True)
 
+    def _check_namespace(self, config: HubConfig, session: Session) -> set[str]:
+        # Include both names during a rename. Never adopt an orphan from a manual edit.
+        candidate = replace(config, sessions={**config.sessions, session.name: session})
+        try:
+            validate_runtime_namespaces(candidate)
+        except SessionIdentityError as exc:
+            raise Conflict("name_reserved") from exc
+        return _live(candidate, self.backend)
+
+    def _retire(self, doc, config: HubConfig, new_name: str | None = None) -> Mutation:
+        session = config.sessions[self.name]
+        if session.enabled and config.targets[session.target].enabled:
+            raise Conflict("disable_first")
+        if new_name is not None:
+            if new_name in config.sessions or new_name in config.retired_sessions:
+                raise Conflict("name_reserved")
+            live = self._check_namespace(config, replace(session, name=new_name))
+        else:
+            live = _live(config, self.backend)
+        if self.name in live or new_name in live:
+            raise Conflict("live_runtime")
+        _require_stopped(config, session)
+        if new_name and session.listen_port is not None:
+            _require_inactive_unit(new_name)
+        # Move the original TOML table intact. History always retains the old identity.
+        if "retired_sessions" not in doc:
+            doc["retired_sessions"] = tomlkit.table()
+        doc["retired_sessions"][self.name] = session.target
+        previous = doc["sessions"].pop(self.name)
+        if new_name:
+            doc["sessions"][new_name] = previous
+        return Mutation(new_name or self.name, tuple(_actions(session, False, live)))
+
     def _delete(self, doc, config, table: str) -> Mutation:
         name = self.name
         if table not in {"sessions", "targets", "init_profiles"} or name not in doc.get(table, {}):
             raise LookupError("unknown configuration")
-        actions = ()
         if table == "sessions":
-            session = config.sessions[name]
-            if session.enabled and config.targets[session.target].enabled:
-                raise Conflict("disable_first")
-            live = _live(config, self.backend)
-            if name in live:
-                raise Conflict("live_runtime")
-            _require_stopped(config, session)
-            # Keep archive ownership and remove policy in the same atomic replacement.
-            if "retired_sessions" not in doc:
-                doc["retired_sessions"] = tomlkit.table()
-            doc["retired_sessions"][name] = session.target
-            actions = tuple(_actions(session, False, live))
-        else:
-            field = "target" if table == "targets" else "init_profile"
-            if any(getattr(s, field) == name for s in config.sessions.values()):
-                raise Conflict("in_use")
+            return self._retire(doc, config)
+        field = "target" if table == "targets" else "init_profile"
+        if any(getattr(s, field) == name for s in config.sessions.values()):
+            raise Conflict("in_use")
         del doc[table][name]
-        return Mutation(name, actions)
+        return Mutation(name)
 
     def _session(self, doc, config, body: SessionPatch) -> Mutation:
         session = config.sessions[self.name]
         target = config.targets[session.target]
         table = doc["sessions"][self.name]
+        if body.rename_to:
+            return self._retire(doc, config, body.rename_to)
         if body.copy_profile:
             new = body.copy_profile.name
             if new in config.init_profiles:

@@ -144,6 +144,7 @@ class Patch(EditBody):
 
 
 class SessionPatch(Patch):
+    rename_to: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$")
     enabled: bool | None = None
     logging: bool | None = None
     listen_port: int | None = Field(default=None, ge=1024, le=65535)
@@ -151,9 +152,9 @@ class SessionPatch(Patch):
     copy_profile: ProfileCopy | None = None
 
     @model_validator(mode="after")
-    def check_copy(self):
-        if self.copy_profile and len(self.model_fields_set) != 1:
-            raise ValueError("copy must be an independent action")
+    def check_exclusive(self):
+        if (self.rename_to or self.copy_profile) and len(self.model_fields_set) != 1:
+            raise ValueError("rename and copy must be independent actions")
         return self
 
 

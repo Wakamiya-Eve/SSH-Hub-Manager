@@ -14,12 +14,12 @@ export function createApi(token, signal, send = fetch) {
         const reasons = {
           name_reserved: '模板名已使用、已退役或与保留的实例名称冲突',
           live_runtime: '仍有存活终端，请先关闭相关实例',
-          disable_first: '请先停用相关模板或目标', in_use: '仍有模板引用，请先解除引用',
+          disable_first: '请先停用相关模板或主机', in_use: '仍有模板引用，请先解除引用',
           separate_activation: '请分开保存启停和端口修改',
           port_busy: '端口已被占用或分配', gateway_running: '请由管理员先停止相关 Gateway 服务',
           profile_exists: '初始化配置名称已存在', profile_users_changed: '引用模板已变化，请重新核对',
-          preflight_failed: '公钥登录预检未通过，目标保持停用',
-          agent_endpoint: '转发 Agent 的目标不支持在此修改地址',
+          preflight_failed: '公钥登录预检未通过，主机保持停用',
+          agent_endpoint: '转发 Agent 的主机不支持在此修改地址',
         }
         const body = await response.json().catch(() => ({}))
         messages[409] = reasons[body.detail] || '配置冲突，请重新核对'
@@ -41,6 +41,7 @@ export function createApi(token, signal, send = fetch) {
         body: JSON.stringify(fields),
       }, true)
     },
+    target: name => request('configurations/targets/' + encodeURIComponent(name), {}, true),
     targets: () => request('configurations/targets', {}, true),
     remove: (resource, name, etag) => {
       if (!['sessions', 'targets', 'init-profiles'].includes(resource) || !etag) {

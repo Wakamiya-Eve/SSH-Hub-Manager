@@ -267,7 +267,22 @@ commands = ["echo hello\necho world", "echo 2"]
         page.click("#login button")
         page.wait_for_selector("#sessions .empty")
         assert not any("/configurations/" in p for p in calls)
+        assert page.locator("#views button").all_text_contents() == ["会话概览", "主机配置", "模板配置"]
+        page.click("#hosts-tab")
+        if scheme == "http":
+            assert page.is_visible("#hosts-hint") and not page.is_visible("#hosts-panel")
+            assert not any("/configurations/targets" in p for p in calls)
+        else:
+            page.wait_for_selector("#host-rows:has-text('test-default')")
+            assert page.get_by_text("删除主机", exact=True).is_disabled()
+            assert "3 个模板引用" in page.inner_text("#host-rows")
+            page.locator("#host-rows button").first.click()
+            page.wait_for_selector("#content:has-text('已填写私钥路径')")
+            assert "未检查文件" in page.inner_text("#content")
+            assert str(path.parent) not in page.inner_text("#content")
+            page.click("#dismiss")
         page.click("#config-tab")
+        assert not page.locator("#host-rows tr").count()
         page.wait_for_selector("#templates:has-text('work')")
         assert page.locator("#templates tr").count() == 3
         detail = page.locator("#templates button")
@@ -304,7 +319,7 @@ commands = ["echo hello\necho world", "echo 2"]
         browser.close()
 
 
-def test_edit_configuration(configured):
+def test_edit_configuration(configured, monkeypatch):
     path = configured[0]
     path.write_text(path.read_text().replace('"tmux"', '"dtach"') + '''
 init_profile = "shared"
@@ -359,27 +374,42 @@ commands = ["first", "second"]
         page.wait_for_selector("#title:has-text('配置已保存')")
         assert not load_config(path).sessions["test-default"].logging
         page.get_by_text("重新查看详情").click()
-        page.get_by_text("编辑目标", exact=True).click()
-        page.get_by_label("启用目标").uncheck()
+        page.get_by_text("编辑模板", exact=True).click()
+        assert page.get_by_label("模板名称").is_disabled()
+        assert page.get_by_label("Gateway 监听端口").is_disabled()
+        assert "保存不重启" in page.inner_text("#content")
+        page.click("#dismiss")
+        page.click("#hosts-tab")
+        page.locator("#host-rows button").first.click()
+        page.get_by_text("编辑主机", exact=True).click()
+        page.get_by_label("启用主机").uncheck()
         path.write_text(path.read_text() + "\n# external change\n")
         page.get_by_text("保存修改").click()
         page.wait_for_selector(".editor [role=alert]:has-text('配置已变化')")
-        assert not page.get_by_label("启用目标").is_checked()
+        assert not page.get_by_label("启用主机").is_checked()
         assert load_config(path).targets["test"].enabled
         page.click("#dismiss")
-        page.click("#refresh-config")
+        page.click("#config-tab")
         page.locator("#templates button").last.click()
         page.get_by_text("编辑模板", exact=True).click()
         page.get_by_label("启用模板").uncheck()
         page.get_by_text("保存修改").click()
         page.get_by_text("重新查看详情").click()
+        page.get_by_text("编辑模板", exact=True).click()
+        page.get_by_label("模板名称").fill("second")
+        page.get_by_label("确认单独改名").check()
+        page.get_by_text("保存修改").click()
+        page.wait_for_selector("#content:has-text('other → second')")
+        page.get_by_text("重新查看详情").click()
+        page.wait_for_selector("#title:has-text('second')")
         page.get_by_text("删除模板", exact=True).click()
         page.get_by_text("确认删除", exact=True).click()
         page.wait_for_selector("#title:has-text('已删除模板')")
-        assert load_config(path).retired_sessions == {"other": "test"}
+        assert load_config(path).retired_sessions == {"other": "test", "second": "test"}
         page.click("#dismiss")
         page.click("#resources")
-        assert page.get_by_text("删除目标", exact=True).is_disabled()
+        page.wait_for_selector("#content:has-text('shared')")
+        assert "删除主机" not in page.inner_text("#content")
         page.locator("button:enabled", has_text="删除初始化配置").click()
         page.get_by_text("确认删除", exact=True).click()
         page.wait_for_selector("#title:has-text('已删除初始化配置')")
@@ -400,5 +430,44 @@ commands = ["first", "second"]
         page.get_by_text("重新查看详情").click()
         page.wait_for_selector("#title:has-text('extra-lab')")
         backend.coordinator.ensure_session.assert_not_called()
+        monkeypatch.setattr("ssh_hub_manager.dashboard.edits._require_inactive_unit", Mock())
+        page.get_by_text("编辑模板", exact=True).click()
+        page.get_by_label("启用模板").uncheck()
+        page.get_by_text("保存修改").click()
+        page.get_by_text("重新查看详情").click()
+        page.get_by_text("编辑模板", exact=True).click()
+        page.get_by_label("模板名称").fill("extra-renamed")
+        page.get_by_label("确认单独改名").check()
+        page.get_by_text("保存修改").click()
+        page.wait_for_selector("#content:has-text('extra-lab → extra-renamed')")
+        assert "systemctl enable --now ssh-hub-channel-gateway-dtach@extra-renamed.service" in page.inner_text("#content")
+        assert f"sport = :{new.listen_port}" in page.inner_text("#content")
+        page.click("#dismiss")
+        path.write_text(path.read_text() + """
+[targets.unused]
+enabled = false
+identity_file = "private-example"
+""")
+        page.click("#hosts-tab")
+        unused = page.locator("#host-rows tr", has_text="unused")
+        unused.wait_for()
+        assert "待补全" in unused.inner_text() and "已填写私钥路径" in unused.inner_text()
+        unused.get_by_text("查看详情").click()
+        page.get_by_text("编辑主机", exact=True).click()
+        page.get_by_label("主机地址").fill("lab.example")
+        page.get_by_label("SSH 用户").fill("ops")
+        page.get_by_text("保存修改").click()
+        page.get_by_text("重新查看详情").click()
+        page.wait_for_selector("#content:has-text('lab.example')")
+        assert load_config(path).targets["unused"].host == "lab.example"
+        page.click("#dismiss")
+        unused.get_by_text("删除主机").click()
+        page.get_by_text("确认删除").click()
+        page.wait_for_selector("#title:has-text('已删除主机')")
+        unused.wait_for(state="detached")
+        assert "unused" not in load_config(path).targets
+        page.click("#dismiss")
+        page.click("#logout")
+        assert not page.locator("#host-rows tr").count()
         assert not errors
         browser.close()

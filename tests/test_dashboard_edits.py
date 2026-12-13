@@ -1,4 +1,5 @@
 """Real HTTPS ASGI routes, disposable TOML, no network logins or service changes."""
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -470,3 +471,76 @@ def test_added_template_serves_both_addresses_exec_sftp_and_stops(site, configur
                     await asyncio.open_connection(address, port)
 
     asyncio.run(asyncio.wait_for(run(), 25))
+
+
+def test_template_rename_keeps_policy_references_and_history(site, monkeypatch):
+    from ssh_hub_manager.session_log import LogSpec, new_instance, rotate, write_chunk
+
+    http, path, backend = site
+    change = {"rename_to": "new-name"}
+    assert write(http, SESSION, change).json()["detail"] == "disable_first"
+    write(http, SESSION, {"enabled": False})
+    old = load_config(path)
+    spec = LogSpec(old.hub.log_dir, old.log_settings)
+    sid = "b" * 32
+    runtime = runtime_name_for_session_id("test-default", sid)
+    directory = new_instance(spec, runtime)
+    write_chunk(directory, b"old content\n", spec.settings)
+    rotate(directory)
+    log, = http.get("/api/v1/logs").json()
+    check = Mock(return_value=SimpleNamespace(stdout="inactive", returncode=0))
+    monkeypatch.setattr(edits.subprocess, "run", check)
+    monkeypatch.setattr(edits, "_port_free", Mock())
+    before = path.read_bytes()
+    tag = http.get(SESSION).headers["etag"]
+    result = write(http, SESSION, change, tag)
+    assert result.status_code == 200 and result.headers["etag"] != tag
+    assert result.json() == {"name": "new-name", "actions": [
+        {"session": "test-default", "action": "disable", "listen_port": 2222}]}
+    assert [c.args[0][-1] for c in check.call_args_list] == [
+        f"ssh-hub-channel-gateway-dtach@{name}.service" for name in ("test-default", "new-name")]
+    assert write(http, SESSION, change, tag).status_code == 412
+    assert path.with_name("config.toml.bak").read_bytes() == before
+    assert http.get(SESSION).status_code == 404
+    renamed = load_config(path)
+    assert renamed.sessions["new-name"] == replace(old.sessions["test-default"], name="new-name")
+    assert renamed.retired_sessions == {"test-default": "test"}
+    for url in (PROFILE, TARGET):
+        assert set(http.get(url).json()["used_by"]) == {"new-name", "other"}
+    assert http.get("/api/v1/logs", params={"session_id": sid}).json() == [log]
+    assert "old content" in http.get("/api/v1/logs/" + log["log_id"]).json()["text"]
+    assert add(http, name="test-default").json()["detail"] == "name_reserved"
+    backend.terminate.assert_not_called()
+
+
+def test_rename_rejects_alias_collisions_active_services_and_mixed_edits(site, monkeypatch):
+    http, path, backend = site
+    write(http, SESSION, {"enabled": False})
+    before = path.read_bytes()
+    for body in [{"rename_to": None}, {"rename_to": "a/b"}, {"rename_to": "x", "logging": True}]:
+        assert write(http, SESSION, body).status_code == 422
+    for name in ("other", "test-default", runtime_name_for_session_id("test", "1" * 32)):
+        assert write(http, SESSION, {"rename_to": name}).json()["detail"] == "name_reserved"
+    change = {"rename_to": "renamed"}
+    for name in ("test-default", "renamed"):
+        for runtime in (name, runtime_name_for_session_id(name, "c" * 32)):
+            backend.list_sessions.return_value = [SessionState(runtime, 0)]
+            assert write(http, SESSION, change).json()["detail"] == "live_runtime"
+    backend.list_sessions.return_value = []
+    active = SimpleNamespace(stdout="active", returncode=0)
+    stopped = SimpleNamespace(stdout="inactive", returncode=0)
+    monkeypatch.setattr(edits.subprocess, "run", Mock(side_effect=[active, stopped, active]))
+    monkeypatch.setattr(edits, "_port_free", Mock())
+    for _ in range(2):
+        assert write(http, SESSION, change).json()["detail"] == "gateway_running"
+    assert path.read_bytes() == before
+
+
+def test_rename_without_gateway_and_with_disabled_host(site):
+    http, path, _ = site
+    write(http, TARGET, {"enabled": False})
+    result = write(http, TEMPLATES + "/other", {"rename_to": "renamed"})
+    assert result.json() == {"name": "renamed", "actions": []}
+    assert load_config(path).sessions["renamed"].enabled
+    assert http.get(TEMPLATES + "/renamed").json()["unavailable_reason"] == "target_disabled"
+    assert write(http, TEMPLATES + "/renamed", {"rename_to": "other"}).status_code == 409
